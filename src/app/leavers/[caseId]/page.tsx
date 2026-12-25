@@ -4,6 +4,8 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth/guards";
 import { canWrite } from "@/lib/auth/policy";
 import { buildLeaverReport } from "@/lib/leaver";
+import { ANSWER_FIELDS, fingerprint, shownAnswer } from "@/lib/edits";
+import { SavedNotice } from "@/components/saved-notice";
 import { Alert, Card, PageHeader, Stat, StatusBadge, formatDateTime } from "@/components/ui";
 import { finishLeaverCase, saveLeaverAction } from "@/app/actions/leavers";
 
@@ -23,10 +25,13 @@ const ACTION_STYLES: Record<string, string> = {
  */
 export default async function LeaverCasePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ caseId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { caseId } = await params;
+  const query = await searchParams;
   const user = await requireUser();
 
   const leaverCase = await prisma.leaverCase.findUnique({
@@ -49,6 +54,10 @@ export default async function LeaverCasePage({
   const report = await buildLeaverReport(caseId);
   const editable = canWrite(user.role) && leaverCase.status === "OPEN";
   const done = leaverCase.actions.length - report.outstanding;
+  const lines = leaverCase.actions.map((action) => ({
+    ...action,
+    seen: fingerprint(shownAnswer(action.action, action.evidenceNote, action.accessRecord), ANSWER_FIELDS),
+  }));
 
   return (
     <>
@@ -76,6 +85,8 @@ export default async function LeaverCasePage({
         }
       />
 
+      <SavedNotice searchParams={query} accounts={leaverCase.actions} />
+
       {leaverCase.status === "CLOSED" ? (
         <div className="mb-4">
           <Alert tone="success" title="Case closed">
@@ -92,6 +103,9 @@ export default async function LeaverCasePage({
       ) : (
         <div className="mb-4">
           <Alert tone="warn" title={`${report.outstanding} account(s) still to action`}>
+            {query.problem === "open"
+              ? "The case was not closed. Any account linked to them since it was opened is on the list now. "
+              : ""}
             Work down the list. Each row needs an action and, ideally, an evidence reference such
             as a change number or a confirmation screenshot.
           </Alert>
@@ -113,7 +127,7 @@ export default async function LeaverCasePage({
       </div>
 
       <div className="space-y-3">
-        {leaverCase.actions.map((action) => (
+        {lines.map((action) => (
           <Card key={action.id}>
             <div className="card-header">
               <div>
@@ -157,9 +171,10 @@ export default async function LeaverCasePage({
               ) : null}
 
               {editable ? (
-                <form action={saveLeaverAction} className="grid gap-3 md:grid-cols-4">
+                <form key={action.seen} action={saveLeaverAction} className="grid gap-3 md:grid-cols-4">
                   <input type="hidden" name="actionId" value={action.id} />
                   <input type="hidden" name="caseId" value={caseId} />
+                  <input type="hidden" name="seen" value={action.seen} />
 
                   <div>
                     <label className="label">Action</label>
@@ -192,7 +207,8 @@ export default async function LeaverCasePage({
                     </button>
                     <span className="ml-3 text-xs text-slate-500">
                       Choosing &ldquo;Removed&rdquo; also sets the account to Removed in the
-                      register and writes it to history.
+                      register and writes it to history. Changing it afterwards puts the account back,
+                      unless a review or another leaver case still says it is gone.
                     </span>
                   </div>
                 </form>

@@ -3,18 +3,19 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ReviewCycleType, ReviewOutcome } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { inParts, prisma } from "@/lib/db";
 import { requireAdmin, requireWriter, toActor } from "@/lib/auth/guards";
 import { canEditVendor } from "@/lib/auth/policy";
 import {
   actorFrom,
   newCorrelationId,
-  recordChanges,
   recordCreate,
   recordEvent,
   type AuditContext,
 } from "@/lib/audit";
+import { ANSWER_FIELDS, isOutOfDate, shownAnswer } from "@/lib/edits";
 import { refreshFlagsForRecords } from "@/lib/flags";
+import { followAnswer } from "@/lib/removal";
 import { challengesFor } from "@/lib/review-challenges";
 
 /**
@@ -53,17 +54,17 @@ export async function openReviewCycle(formData: FormData): Promise<void> {
       },
     });
 
-    if (records.length) {
-      await tx.reviewItem.createMany({
-        data: records.map((record) => ({
+    await inParts(records, (part) =>
+      tx.reviewItem.createMany({
+        data: part.map((record) => ({
           cycleId: created.id,
           accessRecordId: record.id,
           // Assigned to the vendor's accountable owner.
           reviewerUserId: record.vendor.ownerUserId,
           challenges: challengesFor(record),
         })),
-      });
-    }
+      }),
+    );
 
     await recordCreate({
       db: tx,
@@ -87,19 +88,28 @@ export async function recordReviewOutcome(formData: FormData): Promise<void> {
   const outcome = String(formData.get("outcome") ?? "") as ReviewOutcome;
   const notes = String(formData.get("notes") ?? "").trim();
 
-  const item = await prisma.reviewItem.findUniqueOrThrow({
+  const { accessRecord, cycle } = await prisma.reviewItem.findUniqueOrThrow({
     where: { id: itemId },
-    include: { accessRecord: true, cycle: true },
+    include: { accessRecord: { select: { id: true, vendorId: true } }, cycle: true },
   });
-
-  if (item.cycle.status === "CLOSED") throw new Error("That review cycle is closed");
-  if (!canEditVendor(toActor(user), item.accessRecord.vendorId)) {
+  if (!canEditVendor(toActor(user), accessRecord.vendorId)) {
     throw new Error("You do not have edit access to this vendor");
   }
 
+  const { id } = accessRecord;
   const now = new Date();
 
-  await prisma.$transaction(async (tx) => {
+  const saved = await prisma.$transaction(async (tx) => {
+    // Written to first, unchanged, so that nothing about it can change meanwhile.
+    const account = await tx.accessRecord.update({ where: { id }, data: { id } });
+    const before = await tx.reviewItem.findUniqueOrThrow({ where: { id: itemId }, include: { cycle: true } });
+    // The page can be from before somebody else answered, or before the cycle was closed.
+    const shown = shownAnswer(before.outcome, before.notes, account);
+    const after = { answer: outcome, note: notes, ...(outcome === "REMOVE" ? { removed: true } : {}) };
+    if (before.cycle.status === "CLOSED" || isOutOfDate(formData.get("seen"), shown, after, ANSWER_FIELDS)) {
+      return false;
+    }
+
     await tx.reviewItem.update({
       where: { id: itemId },
       data: { outcome, notes, reviewerUserId: user.id, reviewedAt: now },
@@ -107,43 +117,32 @@ export async function recordReviewOutcome(formData: FormData): Promise<void> {
 
     // A review is a human confirming the row, whatever the outcome.
     await tx.accessRecord.update({
-      where: { id: item.accessRecordId },
+      where: { id },
       data: { lastReviewedAt: now, lastConfirmed: now },
     });
 
-    if (outcome === "REMOVE" && item.accessRecord.accountStatus !== "REMOVED") {
-      await tx.accessRecord.update({
-        where: { id: item.accessRecordId },
-        data: { accountStatus: "REMOVED" },
-      });
-      await recordChanges({
-        db: tx,
-        entityType: "AccessRecord",
-        entityId: item.accessRecordId,
-        context,
-        changes: [
-          {
-            field: "accountStatus",
-            oldValue: item.accessRecord.accountStatus,
-            newValue: "REMOVED",
-          },
-        ],
-      });
-    }
+    await followAnswer(
+      tx,
+      account,
+      { removedBefore: before.outcome === "REMOVE", removedNow: outcome === "REMOVE" },
+      context,
+    );
 
     await recordEvent({
       db: tx,
       entityType: "AccessRecord",
-      entityId: item.accessRecordId,
+      entityId: id,
       context,
       field: "review_outcome",
-      newValue: `${item.cycle.name}: ${outcome}${notes ? ` — ${notes}` : ""}`,
+      newValue: `${cycle.name}: ${outcome}${notes ? ` — ${notes}` : ""}`,
     });
+    return true;
   });
+  if (!saved) redirect(`/reviews/${cycle.id}?problem=changed&at=${encodeURIComponent(itemId)}`);
 
-  await refreshFlagsForRecords([item.accessRecordId]);
-  revalidatePath(`/reviews/${item.cycleId}`);
-  redirect(`/reviews/${item.cycleId}`);
+  await refreshFlagsForRecords([id]);
+  revalidatePath(`/reviews/${cycle.id}`);
+  redirect(`/reviews/${cycle.id}`);
 }
 
 export async function closeReviewCycle(formData: FormData): Promise<void> {

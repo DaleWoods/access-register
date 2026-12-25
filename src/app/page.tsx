@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { requireUser, toActor } from "@/lib/auth/guards";
-import { aggregateScope, canWrite } from "@/lib/auth/policy";
+import { aggregateScope, canWrite, vendorScope } from "@/lib/auth/policy";
 import { getSettings } from "@/lib/settings";
 import { FLAGS } from "@/lib/flags";
 import { recentSnapshots } from "@/lib/snapshots";
@@ -23,6 +23,9 @@ export const dynamic = "force-dynamic";
  * screen that serves neither.
  */
 
+/** For the tiles that leave removed accounts out, so that the list they open does too. */
+const NOT_REMOVED = "accountStatus=ACTIVE,DISABLED";
+
 /** ISO day string, which is what the chart plots against. */
 function toDayString(day: Date): string {
   return day.toISOString().slice(0, 10);
@@ -36,8 +39,17 @@ export default async function DashboardPage({
   const query = await searchParams;
   const user = await requireUser();
   const settings = await getSettings();
-  const scope = aggregateScope(toActor(user), settings.vendorOwnerAggregateAccess);
-  const vendorFilter = scope ? { vendorId: { in: scope } } : {};
+  const actor = toActor(user);
+  // What needs attention is work, so it only counts what this person can open. The
+  // picture of the whole estate can take in more than that, if the settings allow it.
+  const own = vendorScope(actor);
+  const mine = own ? { vendorId: { in: own } } : {};
+  const scope = aggregateScope(actor, settings.vendorOwnerAggregateAccess);
+  const estate = scope ? { vendorId: { in: scope } } : {};
+  const canOpen = (vendorId: string) => own === null || own.includes(vendorId);
+  // A total that takes in vendors they cannot open has no list to show them.
+  const totalsOnly = own !== null && scope === null;
+  const listOf = (query: string) => (totalsOnly ? undefined : `/register?${query}`);
 
   const [
     totalActive,
@@ -55,40 +67,41 @@ export default async function DashboardPage({
     perVendor,
     upcoming,
     openLeaverCases,
+    removedStillListed,
     stagedBatches,
     snapshots,
   ] = await Promise.all([
-    prisma.accessRecord.count({ where: { ...vendorFilter, accountStatus: "ACTIVE" } }),
-    prisma.accessRecord.count({ where: { ...vendorFilter, accountStatus: "REMOVED" } }),
-    prisma.accessRecord.count({ where: { ...vendorFilter, flags: { has: FLAGS.dormant } } }),
-    prisma.accessRecord.count({ where: { ...vendorFilter, flags: { has: FLAGS.unverifiable } } }),
+    prisma.accessRecord.count({ where: { ...estate, accountStatus: "ACTIVE" } }),
+    prisma.accessRecord.count({ where: { ...estate, accountStatus: "REMOVED" } }),
+    prisma.accessRecord.count({ where: { ...mine, flags: { has: FLAGS.dormant } } }),
+    prisma.accessRecord.count({ where: { ...estate, flags: { has: FLAGS.unverifiable } } }),
     prisma.accessRecord.count({
-      where: { ...vendorFilter, personId: null, accountStatus: { not: "REMOVED" } },
+      where: { ...mine, personId: null, accountStatus: { not: "REMOVED" } },
     }),
     prisma.accessRecord.count({
-      where: { ...vendorFilter, flags: { has: FLAGS.leaverWithAccess } },
+      where: { ...mine, flags: { has: FLAGS.leaverWithAccess } },
     }),
     // "Leavers" means people, which is what someone reading the tile expects.
     // The accounts figure sits alongside it, because that is the work.
     prisma.person.count({
       where: {
         employeeStatus: "LEFT",
-        accessRecords: { some: { ...vendorFilter, accountStatus: { not: "REMOVED" } } },
+        accessRecords: { some: { ...mine, accountStatus: { not: "REMOVED" } } },
       },
     }),
-    prisma.accessRecord.count({ where: { ...vendorFilter, flags: { has: FLAGS.neverReviewed } } }),
-    prisma.accessRecord.count({ where: { ...vendorFilter, flags: { has: FLAGS.reviewOverdue } } }),
-    prisma.accessRecord.count({ where: { ...vendorFilter, flags: { has: FLAGS.expiringSoon } } }),
+    prisma.accessRecord.count({ where: { ...estate, flags: { has: FLAGS.neverReviewed } } }),
+    prisma.accessRecord.count({ where: { ...mine, flags: { has: FLAGS.reviewOverdue } } }),
+    prisma.accessRecord.count({ where: { ...mine, flags: { has: FLAGS.expiringSoon } } }),
     // Review coverage: a human has confirmed or reviewed the row at least once.
     prisma.accessRecord.count({
       where: {
-        ...vendorFilter,
+        ...estate,
         accountStatus: { not: "REMOVED" },
         NOT: { AND: [{ lastReviewedAt: null }, { lastConfirmed: null }] },
       },
     }),
     prisma.accessRecord.count({
-      where: { ...vendorFilter, accountStatus: { not: "REMOVED" } },
+      where: { ...estate, accountStatus: { not: "REMOVED" } },
     }),
     prisma.vendor.findMany({
       where: { isArchived: false, ...(scope ? { id: { in: scope } } : {}) },
@@ -107,7 +120,7 @@ export default async function DashboardPage({
     }),
     prisma.accessRecord.findMany({
       where: {
-        ...vendorFilter,
+        ...mine,
         accountStatus: { not: "REMOVED" },
         OR: [
           { flags: { has: FLAGS.expiringSoon } },
@@ -119,12 +132,14 @@ export default async function DashboardPage({
       take: 12,
     }),
     prisma.leaverCase.count({ where: { status: "OPEN" } }),
-    prisma.importBatch.count({
-      where: { status: "STAGED", ...(scope ? { vendorId: { in: scope } } : {}) },
+    prisma.accessRecord.count({
+      where: { ...mine, flags: { has: FLAGS.removedStillListed } },
     }),
-    // Snapshots are estate-wide, so they are only honest for a viewer whose
-    // aggregate scope is unrestricted. A scoped vendor owner gets everything
-    // else on this page, just not a trend that counts vendors they cannot see.
+    prisma.importBatch.count({
+      where: { status: "STAGED", ...mine },
+    }),
+    // Snapshots are estate-wide, so they are only honest for somebody who is
+    // shown the whole estate.
     scope === null ? recentSnapshots(90) : Promise.resolve([]),
   ]);
 
@@ -136,6 +151,8 @@ export default async function DashboardPage({
   const deltaSince = previous ? "vs last week" : "";
   const delta = (current: number, was: number | undefined) =>
     previous && was !== undefined ? { value: current - was, since: deltaSince } : undefined;
+  // For the tiles above: one person's vendors cannot be compared with everybody's.
+  const deltaIfAll = own === null ? delta : () => undefined;
 
   const trendPoints = snapshots.map((s) => ({
     day: toDayString(s.day),
@@ -144,14 +161,16 @@ export default async function DashboardPage({
     reviewOverdue: s.reviewOverdue,
   }));
 
-  const staleVendors = perVendor.filter((vendor) =>
-    needsRefresh(
-      uploadFreshness({
-        captureMethod: vendor.captureMethod,
-        lastUploadAt: vendor.importBatches[0]?.importedAt ?? null,
-        reviewFrequencyMonths: vendor.reviewFrequencyMonths,
-      }).state,
-    ),
+  const staleVendors = perVendor.filter(
+    (vendor) =>
+      canOpen(vendor.id) &&
+      needsRefresh(
+        uploadFreshness({
+          captureMethod: vendor.captureMethod,
+          lastUploadAt: vendor.importBatches[0]?.importedAt ?? null,
+          reviewFrequencyMonths: vendor.reviewFrequencyMonths,
+        }).state,
+      ),
   ).length;
 
   const reviewCoverage = liveAccounts === 0 ? 0 : Math.round((reviewedEver / liveAccounts) * 100);
@@ -202,6 +221,20 @@ export default async function DashboardPage({
         </div>
       ) : null}
 
+      {removedStillListed > 0 ? (
+        <div className="mb-3">
+          <Alert tone="error" title="Marked Removed, but still there">
+            {removedStillListed} account{removedStillListed === 1 ? " is" : "s are"} recorded as
+            Removed although the vendor still listed {removedStillListed === 1 ? "it" : "them"} in the
+            latest import.{" "}
+            <Link href={`/register?flag=${FLAGS.removedStillListed}`} className="link">
+              Chase the vendor{removedStillListed === 1 ? "" : "s"}
+            </Link>
+            .
+          </Alert>
+        </div>
+      ) : null}
+
       {stagedBatches > 0 ? (
         <div className="mb-3">
           <Alert tone="warn">
@@ -235,35 +268,35 @@ export default async function DashboardPage({
           value={leaversWithAccessPeople}
           tone={leaversWithAccessPeople ? "danger" : "good"}
           href={`/register?flag=${FLAGS.leaverWithAccess}`}
-          delta={delta(leaversWithAccessPeople, previous?.leaverPeople)}
+          delta={deltaIfAll(leaversWithAccessPeople, previous?.leaverPeople)}
         />
         <Stat
           label="Overdue review"
           value={reviewOverdue}
           tone={reviewOverdue ? "warn" : "good"}
           href={`/register?flag=${FLAGS.reviewOverdue}`}
-          delta={delta(reviewOverdue, previous?.reviewOverdue)}
+          delta={deltaIfAll(reviewOverdue, previous?.reviewOverdue)}
         />
         <Stat
           label="Expiring soon"
           value={expiringSoon}
           tone={expiringSoon ? "warn" : "good"}
           href={`/register?flag=${FLAGS.expiringSoon}`}
-          delta={delta(expiringSoon, previous?.expiringSoon)}
+          delta={deltaIfAll(expiringSoon, previous?.expiringSoon)}
         />
         <Stat
           label="Dormant"
           value={dormant}
           tone={dormant ? "warn" : "good"}
           href={`/register?flag=${FLAGS.dormant}`}
-          delta={delta(dormant, previous?.dormant)}
+          delta={deltaIfAll(dormant, previous?.dormant)}
         />
         <Stat
           label="Unmatched to a person"
           value={unmatched}
           tone={unmatched ? "warn" : "good"}
-          href="/register?unmatched=1"
-          delta={delta(unmatched, previous?.unmatched)}
+          href={`/register?unmatched=1&${NOT_REMOVED}`}
+          delta={deltaIfAll(unmatched, previous?.unmatched)}
         />
         <Stat label="Open leaver cases" value={openLeaverCases} href="/leavers" />
       </div>
@@ -316,30 +349,33 @@ export default async function DashboardPage({
       <p className="mb-3 text-xs text-slate-500">
         Evidence the process is running: how much of the estate is covered, how current the data
         is, and which way the numbers are moving.
+        {totalsOnly
+          ? " These figures cover every vendor, including the ones you cannot open, so there is no list behind them."
+          : null}
       </p>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
-        <Stat label="Accounts on record" value={liveAccounts} href="/register" />
+        <Stat label="Accounts on record" value={liveAccounts} href={listOf(NOT_REMOVED)} />
         <Stat
           label="Reviewed at least once"
           value={`${reviewCoverage}%`}
           tone={reviewCoverage === 100 ? "good" : reviewCoverage >= 80 ? "default" : "warn"}
-          href={`/register?notFlag=${FLAGS.neverReviewed}`}
+          href={listOf(`notFlag=${FLAGS.neverReviewed}&${NOT_REMOVED}`)}
         />
         <Stat
           label="Never reviewed"
           value={neverReviewed}
           tone={neverReviewed ? "warn" : "good"}
-          href={`/register?flag=${FLAGS.neverReviewed}`}
+          href={listOf(`flag=${FLAGS.neverReviewed}`)}
           delta={delta(neverReviewed, previous?.neverReviewed)}
         />
         <Stat
           label="Unverifiable"
           value={unverifiable}
-          href={`/register?flag=${FLAGS.unverifiable}`}
+          href={listOf(`flag=${FLAGS.unverifiable}`)}
         />
-        <Stat label="Active accounts" value={totalActive} href="/register?accountStatus=ACTIVE" />
-        <Stat label="Removed" value={totalRemoved} href="/register?accountStatus=REMOVED" />
+        <Stat label="Active accounts" value={totalActive} href={listOf("accountStatus=ACTIVE")} />
+        <Stat label="Removed" value={totalRemoved} href={listOf("accountStatus=REMOVED")} />
       </div>
 
       {scope === null ? (
@@ -375,9 +411,13 @@ export default async function DashboardPage({
                   return (
                     <tr key={vendor.id}>
                       <td>
-                        <Link href={`/register?vendorId=${vendor.id}`} className="link font-medium">
-                          {vendor.name}
-                        </Link>
+                        {canOpen(vendor.id) ? (
+                          <Link href={`/register?vendorId=${vendor.id}`} className="link font-medium">
+                            {vendor.name}
+                          </Link>
+                        ) : (
+                          <span className="font-medium">{vendor.name}</span>
+                        )}
                       </td>
                       <td className="text-xs">{vendor.owner?.fullName ?? "—"}</td>
                       <td className="tabular-nums">{active}</td>
@@ -408,10 +448,12 @@ export default async function DashboardPage({
         )}
       </Card>
 
-      <p className="mt-6 text-xs text-slate-500">
-        Every figure here is a filtered view of the register — click one to see the underlying
-        accounts, then export exactly what you are looking at.
-      </p>
+      {totalsOnly ? null : (
+        <p className="mt-6 text-xs text-slate-500">
+          Every figure here is a filtered view of the register — click one to see the underlying
+          accounts, then export exactly what you are looking at.
+        </p>
+      )}
     </>
   );
 }

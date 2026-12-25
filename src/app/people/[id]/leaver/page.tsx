@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { requireWriter } from "@/lib/auth/guards";
-import { Alert, Card, PageHeader, StatusBadge, formatDate } from "@/components/ui";
+import { Alert, Card, PageHeader, StatefulValue, StatusBadge, formatDate } from "@/components/ui";
 import { startLeaverCase } from "@/app/actions/leavers";
 
 export const dynamic = "force-dynamic";
@@ -78,9 +78,7 @@ export default async function StartLeaverPage({ params }: { params: Promise<{ id
                       <StatusBadge status={record.accountStatus} />
                     </td>
                     <td className="text-xs">
-                      {record.lastLoginState === "NOT_EXPOSED"
-                        ? "N/A – not exposed"
-                        : formatDate(record.lastLogin) || "Not captured"}
+                      <StatefulValue value={record.lastLogin} state={record.lastLoginState} none="Never" />
                     </td>
                   </tr>
                 ))}

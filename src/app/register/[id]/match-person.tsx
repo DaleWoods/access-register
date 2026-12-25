@@ -53,6 +53,19 @@ export function MatchPersonPanel({
               </button>
             </form>
           ) : null}
+          {editable ? (
+            <form action={linkRecordToPerson} className="border-t border-slate-200 pt-3">
+              <input type="hidden" name="id" value={recordId} />
+              <input type="hidden" name="mode" value="unlink" />
+              <button type="submit" className="btn-secondary btn-sm">
+                Unlink from {person.fullName}
+              </button>
+              <p className="mt-1 text-[11px] text-slate-500">
+                For an account that isn&apos;t theirs. It becomes unmatched, and an import will not link it
+                back to them without being asked.
+              </p>
+            </form>
+          ) : null}
         </div>
       </Card>
     );

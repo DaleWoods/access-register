@@ -1,5 +1,6 @@
 import type { Vendor } from "@prisma/client";
 import { Card } from "@/components/ui";
+import { fingerprint, VENDOR_FIELDS } from "@/lib/edits";
 import { createVendor, updateVendor } from "@/app/actions/vendors";
 
 /**
@@ -19,11 +20,13 @@ export function VendorForm({
   canRename?: boolean;
 }) {
   const editing = Boolean(vendor);
+  const seen = vendor && fingerprint(vendor, VENDOR_FIELDS);
 
   return (
     <Card title={editing ? "Vendor settings" : "Add a vendor"}>
-      <form action={editing ? updateVendor : createVendor} className="card-body space-y-3">
+      <form key={seen} action={editing ? updateVendor : createVendor} className="card-body space-y-3">
         {vendor ? <input type="hidden" name="id" value={vendor.id} /> : null}
+        {vendor ? <input type="hidden" name="seen" value={seen} /> : null}
 
         <div>
           <label className="label">Name</label>

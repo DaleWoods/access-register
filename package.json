@@ -16,7 +16,7 @@
     "db:reset": "prisma migrate reset --force",
     "test": "vitest run",
     "test:watch": "vitest",
-    "start:render": "node scripts/bootstrap.mjs && next start"
+    "start:render": "node scripts/bootstrap.mjs && MALLOC_ARENA_MAX=2 next start"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -42,6 +42,7 @@
     "@types/react": "^19.0.7",
     "@types/react-dom": "^19.0.3",
     "autoprefixer": "^10.4.20",
+    "jszip": "^3.10.1",
     "postcss": "^8.5.1",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",

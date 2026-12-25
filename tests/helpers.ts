@@ -36,6 +36,61 @@ export async function resetDatabase(): Promise<void> {
   TEST_USER.id = user.id;
 }
 
+/**
+ * Press a button, and say where it leads. The test file has to stand in for
+ * `redirect` from next/navigation with something that throws its address as `url`.
+ */
+export async function press(
+  action: (form: FormData) => Promise<unknown>,
+  fields: Record<string, string>,
+): Promise<string | null> {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) form.set(key, value);
+  try {
+    await action(form);
+  } catch (error) {
+    const { url } = error as { url?: string };
+    if (url) return url;
+    throw error;
+  }
+  return null;
+}
+
+/**
+ * What a browser sends when somebody opens a page and just presses the button of a
+ * form on it: the main one, or the first with this in it. A box that is greyed out
+ * is not sent.
+ */
+export function asShown(html: string, having = 'class="card-body'): Record<string, string> {
+  const text = (value = "") => value.replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
+  const [form] = [...html.matchAll(/<form.*?<\/form>/gs)].map(([all]) => all).filter((all) => all.includes(having));
+  if (!form) throw new Error(`No form has ${having}`);
+  const fields: Record<string, string> = {};
+  const add = (tag: string, value: string) => {
+    if (!/ disabled=/.test(tag)) fields[/ name="([^"]*)"/.exec(tag)![1]] = text(value);
+  };
+  for (const [, tag] of form.matchAll(/<input([^>]*)>/g)) {
+    const tickBox = / type="checkbox"/.test(tag);
+    if (tickBox && !/ checked=/.test(tag)) continue;
+    add(tag, / value="([^"]*)"/.exec(tag)?.[1] ?? (tickBox ? "on" : ""));
+  }
+  for (const [, tag, options] of form.matchAll(/<select([^>]*)>(.*?)<\/select>/gs)) {
+    add(tag, (/<option value="([^"]*)" selected/.exec(options) ?? /<option value="([^"]*)"/.exec(options)!)[1]);
+  }
+  for (const [, tag, value] of form.matchAll(/<textarea([^>]*)>(.*?)<\/textarea>/gs)) add(tag, value);
+  return fields;
+}
+
+/** The same "random" numbers every time, so that a failure can be reproduced. */
+export function sequence(seed: number) {
+  let state = seed;
+  return (below: number) => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+    // The low digits of these repeat quickly, so the high ones are used.
+    return Math.floor((state / 2_147_483_648) * below);
+  };
+}
+
 export async function makeVendor(
   overrides: Partial<{
     name: string;

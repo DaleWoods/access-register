@@ -229,6 +229,7 @@ dwoods,dale.woods@wosg.example,Dale Woods,Booker,Active
       lastConfirmed: new Date(),
       lastReviewedAt: new Date(),
       reviewFrequencyMonths: 3,
+      stillListedAt: null,
     };
     const now = new Date("2026-08-07");
 

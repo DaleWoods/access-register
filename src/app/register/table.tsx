@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { bulkConfirmRecords, bulkRemoveRecords } from "@/app/actions/records";
-import { SORTABLE_COLUMNS, withParam, type SearchParams } from "@/lib/register-query";
+import { SORTABLE_COLUMNS, withParam, type SearchParams, type SortKey } from "@/lib/register-query";
 import { FlagList, StatefulValue, StatusBadge, formatDate } from "@/components/ui";
 import type { AccountStatus, FieldState } from "@prisma/client";
 
@@ -33,18 +33,75 @@ type Record_ = {
   flags: string[];
 };
 
-const VISIBLE_COLUMNS = [
-  "vendor",
-  "person",
-  "rawUsername",
-  "rawEmail",
-  "role",
-  "accountStatus",
-  "lastLogin",
-  "accountExpiry",
-  "passwordExpiry",
-  "lastConfirmed",
+/**
+ * The columns, in order, each with what goes under its heading. One list for
+ * both, because when the headings and the cells were written separately they
+ * drifted apart, and last logins were shown as account expiries.
+ */
+const COLUMNS: { key: SortKey; className?: string; cell: (record: Record_) => ReactNode }[] = [
+  {
+    key: "vendor",
+    cell: (record) => (
+      <>
+        <Link href={`/register/${record.id}`} className="link font-medium">
+          {record.vendor.name}
+        </Link>
+        {record.instance ? <div className="text-xs text-slate-500">{record.instance.name}</div> : null}
+      </>
+    ),
+  },
+  {
+    key: "person",
+    cell: (record) =>
+      record.person ? (
+        <Link href={`/people/${record.person.id}`} className="link">
+          {record.person.fullName}
+        </Link>
+      ) : (
+        <span className="badge bg-violet-100 text-violet-800">Unmatched</span>
+      ),
+  },
+  { key: "rawUsername", className: "font-mono text-xs", cell: (record) => record.rawUsername || "—" },
+  { key: "rawEmail", className: "font-mono text-xs", cell: (record) => record.rawEmail || "—" },
+  {
+    key: "role",
+    cell: (record) => (
+      <>
+        {record.role || "—"}
+        {record.permissionLevel ? (
+          <div className="text-xs text-slate-500">{record.permissionLevel}</div>
+        ) : null}
+      </>
+    ),
+  },
+  { key: "accountStatus", cell: (record) => <StatusBadge status={record.accountStatus} /> },
+  {
+    key: "lastLogin",
+    className: "whitespace-nowrap",
+    cell: (record) => <StatefulValue value={record.lastLogin} state={record.lastLoginState} none="Never" />,
+  },
+  {
+    key: "accountExpiry",
+    className: "whitespace-nowrap",
+    cell: (record) => (
+      <StatefulValue value={record.accountExpiry} state={record.accountExpiryState} none="Does not expire" />
+    ),
+  },
+  {
+    key: "passwordExpiry",
+    className: "whitespace-nowrap",
+    cell: (record) => (
+      <StatefulValue value={record.passwordExpiry} state={record.passwordExpiryState} none="Does not expire" />
+    ),
+  },
+  {
+    key: "lastConfirmed",
+    className: "whitespace-nowrap text-xs text-slate-600",
+    cell: (record) => formatDate(record.lastConfirmed) || <span className="blank-cell">Never</span>,
+  },
 ];
+
+const LABELS = new Map<string, string>(SORTABLE_COLUMNS.map((column) => [column.key, column.label]));
 
 export function RegisterTable({
   records,
@@ -151,16 +208,16 @@ export function RegisterTable({
                   aria-label="Select all rows on this page"
                 />
               </th>
-              {SORTABLE_COLUMNS.filter((c) => VISIBLE_COLUMNS.includes(c.key)).map((column) => {
-                const active = sort === column.key;
+              {COLUMNS.map(({ key }) => {
+                const active = sort === key;
                 const nextDir = active && dir === "asc" ? "desc" : "asc";
                 return (
-                  <th key={column.key}>
+                  <th key={key}>
                     <Link
-                      href={`/register${withParam({ ...params, dir: nextDir }, "sort", column.key)}`}
+                      href={`/register${withParam({ ...params, dir: nextDir }, "sort", key)}`}
                       className="inline-flex items-center gap-1 hover:text-slate-900"
                     >
-                      {column.label}
+                      {LABELS.get(key)}
                       {active ? <span>{dir === "asc" ? "▲" : "▼"}</span> : null}
                     </Link>
                   </th>
@@ -182,46 +239,11 @@ export function RegisterTable({
                     aria-label={`Select ${record.rawUsername || record.rawEmail || record.id}`}
                   />
                 </td>
-                <td>
-                  <Link href={`/register/${record.id}`} className="link font-medium">
-                    {record.vendor.name}
-                  </Link>
-                  {record.instance ? (
-                    <div className="text-xs text-slate-500">{record.instance.name}</div>
-                  ) : null}
-                </td>
-                <td>
-                  {record.person ? (
-                    <Link href={`/people/${record.person.id}`} className="link">
-                      {record.person.fullName}
-                    </Link>
-                  ) : (
-                    <span className="badge bg-violet-100 text-violet-800">Unmatched</span>
-                  )}
-                </td>
-                <td className="font-mono text-xs">{record.rawUsername || "—"}</td>
-                <td className="font-mono text-xs">{record.rawEmail || "—"}</td>
-                <td>
-                  {record.role || "—"}
-                  {record.permissionLevel ? (
-                    <div className="text-xs text-slate-500">{record.permissionLevel}</div>
-                  ) : null}
-                </td>
-                <td>
-                  <StatusBadge status={record.accountStatus} />
-                </td>
-                <td className="whitespace-nowrap">
-                  <StatefulValue value={record.lastLogin} state={record.lastLoginState} />
-                </td>
-                <td className="whitespace-nowrap">
-                  <StatefulValue value={record.accountExpiry} state={record.accountExpiryState} />
-                </td>
-                <td className="whitespace-nowrap">
-                  <StatefulValue value={record.passwordExpiry} state={record.passwordExpiryState} />
-                </td>
-                <td className="whitespace-nowrap text-xs text-slate-600">
-                  {formatDate(record.lastConfirmed) || <span className="blank-cell">Never</span>}
-                </td>
+                {COLUMNS.map(({ key, className, cell }) => (
+                  <td key={key} className={className}>
+                    {cell(record)}
+                  </td>
+                ))}
                 <td>
                   <FlagList flags={record.flags} />
                 </td>

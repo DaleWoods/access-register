@@ -12,22 +12,8 @@ import {
   recordDiff,
   type AuditContext,
 } from "@/lib/audit";
+import { isOutOfDate, VENDOR_FIELDS } from "@/lib/edits";
 import { refreshFlagsForRecords } from "@/lib/flags";
-
-const VENDOR_FIELDS = [
-  "name",
-  "category",
-  "description",
-  "ownerUserId",
-  "captureMethod",
-  "exposesLastLogin",
-  "exposesPasswordExpiry",
-  "exposesAccountExpiry",
-  "exposesAccountCreated",
-  "reviewFrequencyMonths",
-  "notes",
-  "isArchived",
-];
 
 function contextFor(user: { id: string; fullName: string; email: string }): AuditContext {
   return { actor: actorFrom(user), source: "MANUAL", correlationId: newCorrelationId() };
@@ -78,10 +64,11 @@ export async function updateVendor(formData: FormData): Promise<void> {
 
   const before = await prisma.vendor.findUniqueOrThrow({ where: { id } });
   const fields = readVendorFields(formData);
-  if (!fields.name) throw new Error("Enter a vendor name");
-
-  // Only an admin may reassign ownership or change the vendor's name.
+  // Only an admin may reassign ownership or change the vendor's name. For anybody
+  // else those boxes are greyed out, and so are not sent.
   const data = user.role === "ADMIN" ? fields : { ...fields, name: before.name, ownerUserId: before.ownerUserId };
+  if (!data.name) throw new Error("Enter a vendor name");
+  if (isOutOfDate(formData.get("seen"), before, data, VENDOR_FIELDS)) redirect(`/vendors/${id}?problem=changed`);
 
   const after = await prisma.vendor.update({ where: { id }, data });
   await recordDiff({
@@ -116,8 +103,9 @@ export async function updateVendor(formData: FormData): Promise<void> {
 /**
  * Push a vendor's exposure settings onto its accounts.
  *
- * Turning a field off marks it "N/A - not exposed" everywhere. Turning it back
- * on demotes N/A to blank — outstanding work — rather than inventing a value.
+ * Turning a field off marks it "N/A - not exposed" everywhere, and keeps any date
+ * already recorded underneath. Turning it back on brings those dates back. Where
+ * there was none it is blank — outstanding work — rather than an invented value.
  * Every one of those transitions is audited.
  */
 async function applyExposureToRecords(

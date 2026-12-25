@@ -44,7 +44,7 @@ looking at.
 | Navigation coverage | A nav entry has no section listing it in `covers`. The failure names the missing route. |
 | Flag descriptions | A flag exists with no description — it would render in the guide with a blank meaning. |
 | Role coverage | A role in `ROLE_LABELS` is not mentioned in the roles section. |
-| Load-bearing rules | The guide stops explaining "N/A – not exposed", dormant vs unverifiable, or disappeared accounts. |
+| Load-bearing rules | The guide stops explaining "N/A – not exposed", dormant vs unverifiable, or that missing accounts are never removed automatically. |
 | Structure | Duplicate anchor ids, or a section with no title, summary or body. |
 
 ### What is derived, so it cannot drift at all
@@ -96,7 +96,28 @@ them only deliberately:
 - **Nothing is removed or matched to a person without a human deciding.** The
   import may suggest; it must never apply a guess.
 - **Imports are transactional and idempotent.** Re-importing an unchanged export
-  writes no field changes and no audit events.
+  writes no field changes and no audit events. A commit writes what was previewed
+  or nothing: bump `IMPORT_READER` when you change how a file is read, so that
+  older previews are refused.
+- **An import asks when a file could mean two things.** The answer is saved with
+  the vendor's mapping. Never pick a date order for somebody, never read an
+  unknown or empty status as Active, and never read an empty last login as never
+  used unless they have said that is what this vendor means.
+- **A cell that says nothing never erases something**, and an account marked
+  Removed never comes back as live without somebody saying so. Nor is an account
+  linked back to a person somebody unlinked it from.
+- **One address is one person.** No bulk button in an import gives an address to
+  two people, or makes two new people for it.
+- **A page that is out of date cannot be saved.** Saving a form writes every box
+  on it, so each edit form, and each answer in a review or a leaver case, sends
+  back a fingerprint of what it was drawn from (`lib/edits.ts`). Its action refuses
+  if that has changed, and the form is keyed by it so that it is drawn again.
+- **A list and its export are one query**, and a paged list ends its sort with
+  `id`. Otherwise a download is not what was on screen, and rows go missing
+  between pages.
+- **The server is small.** The live one has 512 MB for everything. Write long
+  lists with `inParts` from `lib/db.ts`, page anything that can grow, and measure
+  before raising a limit.
 - **A password reset always clears the login lockout in the same write** —
   from the Admin screen, or via `BOOTSTRAP_ADMIN_FORCE_RESET`. Otherwise the
   new password is refused until the old lockout runs out on its own.

@@ -101,6 +101,7 @@ export function RegisterFilters({
           <Field label="Account status">
             <select name="accountStatus" defaultValue={value(params, "accountStatus")} className="input">
               <option value="">Any</option>
+              <option value="ACTIVE,DISABLED">Not removed</option>
               <option value="ACTIVE">Active</option>
               <option value="DISABLED">Disabled</option>
               <option value="REMOVED">Removed</option>

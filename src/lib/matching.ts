@@ -12,6 +12,11 @@ export function normaliseEmail(value: string | null | undefined): string {
   return (value ?? "").trim().toLowerCase();
 }
 
+/** One address and nothing else. "N/A" is not one, and nor is a list of two. */
+export function isEmailAddress(value: string): boolean {
+  return value.length <= 254 && /^[^\s@<>,;]+@[^\s@<>,;]+$/.test(value);
+}
+
 /**
  * The stable identity of an account within a vendor+instance.
  * Username wins when present, because vendors rename email addresses more
@@ -25,42 +30,77 @@ export function buildMatchKey(rawUsername: string, rawEmail: string): string {
   return "";
 }
 
+/**
+ * A name without the differences that do not matter: case, accents, punctuation
+ * and "Woods, Dale" for Dale Woods. Numbers do matter, because Store 101 Manager
+ * is not Store 102 Manager.
+ */
 export function normaliseName(value: string): string {
   return value
+    .replace(/^([^,]+),([^,]+)$/, "$2 $1")
     .toLowerCase()
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "") // strip accents
-    .replace(/[^a-z\s]/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(/[\u0300-\u036f'’`]/g, "") // accents, and the mark in O'Brien
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
 }
 
-function levenshtein(a: string, b: string): number {
-  if (a === b) return 0;
-  if (!a.length) return b.length;
-  if (!b.length) return a.length;
+/** Used over and over, because making new ones was most of the work. */
+let above = new Uint32Array(64);
+let current = new Uint32Array(64);
 
-  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i++) {
-    const row = [i];
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      row[j] = Math.min(row[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
-    }
-    prev = row;
+/**
+ * How many letters have to be added, dropped or changed to make one word into the
+ * other. Stops once that is sure to be more than `limit`, and then says Infinity.
+ */
+function editDistance(a: string, b: string, limit: number): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > limit) return Infinity;
+  if (above.length <= b.length) {
+    above = new Uint32Array(b.length * 2);
+    current = new Uint32Array(b.length * 2);
   }
-  return prev[b.length];
+  for (let j = 0; j <= b.length; j += 1) above[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    current[0] = i;
+    let least = i;
+    const letter = a.charCodeAt(i - 1);
+    for (let j = 1; j <= b.length; j += 1) {
+      const swapped = above[j - 1] + (letter === b.charCodeAt(j - 1) ? 0 : 1);
+      const distance = Math.min(current[j - 1] + 1, above[j] + 1, swapped);
+      current[j] = distance;
+      if (distance < least) least = distance;
+    }
+    // Nothing further down can be less than the least in a row.
+    if (least > limit) return Infinity;
+    [above, current] = [current, above];
+  }
+  return above[b.length];
 }
 
-function editSimilarity(a: string, b: string): number {
+/** How alike two words are, 0-1. Anything under `floor` may come back as less than it really is. */
+function editSimilarity(a: string, b: string, floor = 0): number {
   const longest = Math.max(a.length, b.length);
   if (longest === 0) return 1;
-  return 1 - levenshtein(a, b) / longest;
+  // Rounded up, so that a pair exactly on the line is measured and not guessed at.
+  const distance = editDistance(a, b, Math.ceil((1 - floor) * longest));
+  return distance === Infinity ? -1 : 1 - distance / longest;
 }
 
 /**
+ * As close as two different names can come. A score of 1 is kept for the same
+ * name, because those can be accepted in bulk, and James Thomas is not
+ * necessarily Thomas James.
+ */
+const NOT_QUITE = 0.99;
+
+/** The numbers in a name. Two names with different ones are a digit apart and unrelated. */
+const numbersIn = (name: string) => (name.match(/\p{N}+/gu) ?? []).sort().join(" ");
+const differentNumbers = (a: string, b: string) => a !== "" && b !== "" && a !== b;
+
+/**
  * Similarity of two human names, 0-1.
- * Token-set aware so "Dale Woods" and "Woods, Dale" score as the same person,
+ * Token-set aware so "Dale Woods" and "Woods Dale" score as nearly the same,
  * while still tolerating a typo inside a token.
  */
 export function nameSimilarity(a: string, b: string): number {
@@ -68,6 +108,7 @@ export function nameSimilarity(a: string, b: string): number {
   const right = normaliseName(b);
   if (!left || !right) return 0;
   if (left === right) return 1;
+  if (differentNumbers(numbersIn(left), numbersIn(right))) return 0;
 
   const leftTokens = left.split(" ").filter(Boolean);
   const rightTokens = right.split(" ").filter(Boolean);
@@ -91,7 +132,18 @@ export function nameSimilarity(a: string, b: string): number {
 
   const matched = total / Math.max(leftTokens.length, rightTokens.length);
   // A straight edit-distance comparison catches "dalewoods" vs "dale woods".
-  return Math.max(matched, editSimilarity(left.replace(/ /g, ""), right.replace(/ /g, "")));
+  const squashed = editSimilarity(left.replace(/ /g, ""), right.replace(/ /g, ""));
+  return Math.min(NOT_QUITE, Math.max(matched, squashed));
+}
+
+/** Could two names be one person's, allowing for a typo, an initial or a missing middle name? */
+export function couldBeOnePerson(a: string, b: string): boolean {
+  const [left, right] = [a, b].map((name) => [...new Set(normaliseName(name).split(" "))]);
+  const [fewer, more] = left.length < right.length ? [left, right] : [right, left];
+  const initialOf = (short: string, word: string) => /^\p{L}$/u.test(short) && word.startsWith(short);
+  const matches = (word: string) =>
+    more.some((other) => word === other || initialOf(word, other) || initialOf(other, word));
+  return fewer.every(matches) || nameSimilarity(a, b) >= 0.86;
 }
 
 /** Derive a display name from an email when the export gives us nothing else. */
@@ -105,71 +157,167 @@ export function nameFromEmail(email: string): string {
     .join(" ");
 }
 
-export type PersonMatch = {
+/**
+ * How a person is named in a picker. Always unique, so that choosing "John
+ * Smith" from a list can only ever mean one of them.
+ */
+export function personLabel(person: { id: string; fullName: string; primaryEmail: string | null }): string {
+  return `${person.fullName} (${person.primaryEmail || `no email, ref ${person.id.slice(-6)}`})`;
+}
+
+/** Someone in the register an account might belong to. */
+export type PersonCandidate = {
+  id: string;
+  fullName: string;
+  primaryEmail: string | null;
+  alternateEmails: string[];
+};
+
+export type NameSuggestion = {
   personId: string;
   fullName: string;
   score: number;
-  reason: "primary_email" | "alternate_email" | "fuzzy_name";
 };
 
-/** Exact email match against primary or alternate addresses. Authoritative. */
-export async function matchPersonByEmail(email: string): Promise<PersonMatch | null> {
-  const normalised = normaliseEmail(email);
-  if (!normalised) return null;
+export type PersonMatcher = {
+  /** Exact match on a primary or alternate address. Authoritative. */
+  byEmail(email: string): PersonCandidate | null;
+  /** More than one person has this address as an alternate, so it settles nothing. */
+  isShared(email: string): boolean;
+  /**
+   * Best name at or above the threshold — a suggestion for a human to accept,
+   * never something a caller may apply by itself. `shared` is set, and no
+   * suggestion made, when two people tie: picking one would be a guess.
+   */
+  byName(
+    fullName: string,
+    threshold: number,
+  ): { suggestion: NameSuggestion | null; shared: string | null };
+};
 
-  const primary = await prisma.person.findFirst({
-    where: { primaryEmail: normalised, mergedIntoId: null },
-    select: { id: true, fullName: true },
-  });
-  if (primary) {
-    return {
-      personId: primary.id,
-      fullName: primary.fullName,
-      score: 1,
-      reason: "primary_email",
-    };
-  }
+type PreparedName = {
+  name: string;
+  tokens: string[];
+  squashed: string;
+  numbers: string;
+  /** How many of each letter, for ruling out most pairs of names at a glance. */
+  letters: Uint32Array;
+};
 
-  const alternate = await prisma.person.findFirst({
-    where: { alternateEmails: { has: normalised }, mergedIntoId: null },
-    select: { id: true, fullName: true },
-  });
-  if (alternate) {
-    return {
-      personId: alternate.id,
-      fullName: alternate.fullName,
-      score: 1,
-      reason: "alternate_email",
-    };
-  }
-  return null;
+function prepareName(fullName: string): PreparedName {
+  const name = normaliseName(fullName);
+  const squashed = name.replace(/ /g, "");
+  // Two characters can land in one place, which only makes names look more alike.
+  const letters = new Uint32Array(32);
+  for (let i = 0; i < squashed.length; i += 1) letters[squashed.charCodeAt(i) & 31] += 1;
+  return { name, tokens: name.split(" ").filter(Boolean), squashed, numbers: numbersIn(name), letters };
 }
 
 /**
- * Best fuzzy name candidate above the threshold. Returned as a suggestion for
- * a human to accept — callers must not apply this automatically.
+ * Index everyone once, then match each row in memory. Asking the database per
+ * row meant thousands of round trips on a large export, and comparing every
+ * name in full took most of a minute.
  */
-export async function suggestPersonByName(
-  fullName: string,
-  threshold: number,
-  candidates?: { id: string; fullName: string }[],
-): Promise<PersonMatch | null> {
-  const name = fullName.trim();
-  if (!name) return null;
-
-  const people =
-    candidates ??
-    (await prisma.person.findMany({
-      where: { mergedIntoId: null },
-      select: { id: true, fullName: true },
-    }));
-
-  let best: PersonMatch | null = null;
+export function createPersonMatcher(people: PersonCandidate[]): PersonMatcher {
+  const byAddress = new Map<string, PersonCandidate>();
+  const shared = new Set<string>();
   for (const person of people) {
-    const score = nameSimilarity(name, person.fullName);
-    if (score >= threshold && (!best || score > best.score)) {
-      best = { personId: person.id, fullName: person.fullName, score, reason: "fuzzy_name" };
+    for (const alternate of person.alternateEmails) {
+      const email = normaliseEmail(alternate);
+      if (!isEmailAddress(email)) continue;
+      const other = byAddress.get(email);
+      if (other && other.id !== person.id) shared.add(email);
+      byAddress.set(email, person);
     }
   }
-  return best;
+  for (const email of shared) byAddress.delete(email);
+  // Primary addresses win over somebody else's alternate, as they always have.
+  for (const person of people) {
+    const email = normaliseEmail(person.primaryEmail);
+    if (!isEmailAddress(email)) continue;
+    byAddress.set(email, person);
+    shared.delete(email);
+  }
+
+  const prepared = people.map((person) => ({ person, ...prepareName(person.fullName) }));
+
+  return {
+    byEmail: (email) => byAddress.get(normaliseEmail(email)) ?? null,
+    isShared: (email) => shared.has(normaliseEmail(email)),
+
+    byName(fullName, threshold) {
+      const wanted = prepareName(fullName);
+      if (!wanted.name) return { suggestion: null, shared: null };
+
+      let best: NameSuggestion | null = null;
+      let tied = false;
+      for (const candidate of prepared) {
+        if (!candidate.name) continue;
+        const floor: number = best ? Math.max(best.score, threshold) : threshold;
+        const score: number | null =
+          candidate.name === wanted.name ? 1 : scoreAtLeast(wanted, candidate, floor);
+        if (score === null) continue;
+        if (best && score === best.score) {
+          tied = true;
+        } else if (!best || score > best.score) {
+          best = { personId: candidate.person.id, fullName: candidate.person.fullName, score };
+          tied = false;
+        }
+      }
+      if (best && tied) return { suggestion: null, shared: best.fullName };
+      return { suggestion: best, shared: null };
+    },
+  };
+}
+
+/**
+ * `nameSimilarity`, but giving up as soon as the score cannot reach `floor`.
+ * Returns exactly what `nameSimilarity` would, or null when that is below the
+ * floor; `tests/matching.test.ts` holds the two together.
+ */
+function scoreAtLeast(left: PreparedName, right: PreparedName, floor: number): number | null {
+  if (differentNumbers(left.numbers, right.numbers)) return null;
+  // Every letter that is not in both has to be put right, which caps both scores below.
+  const longest = Math.max(left.squashed.length, right.squashed.length);
+  let common = 0;
+  for (let i = 0; i < 32; i += 1) common += Math.min(left.letters[i], right.letters[i]);
+  const ceiling = 1 - (longest - common) / longest;
+
+  let score = -1;
+  const most = Math.max(left.tokens.length, right.tokens.length);
+  const fewest = Math.min(left.tokens.length, right.tokens.length);
+  // The word score is an average. If every other word were perfect, this is the
+  // least that one could have, and the least that the letters could come to.
+  const leastWord = 1 - (1 - floor) * most - 1e-9;
+  if (fewest / most >= floor && ceiling >= leastWord) {
+    const unused = [...right.tokens];
+    let total = 0;
+    let remaining = left.tokens.length;
+    let reachable = true;
+    for (const token of left.tokens) {
+      let bestScore = 0;
+      let bestIndex = -1;
+      for (let i = 0; i < unused.length; i += 1) {
+        const candidate = editSimilarity(token, unused[i], Math.max(bestScore, leastWord));
+        if (candidate > bestScore) {
+          bestScore = candidate;
+          bestIndex = i;
+        }
+      }
+      if (bestIndex >= 0) unused.splice(bestIndex, 1);
+      total += bestScore;
+      remaining -= 1;
+      if ((total + remaining) / most < floor) {
+        reachable = false;
+        break;
+      }
+    }
+    if (reachable) score = total / most;
+  }
+
+  if (ceiling >= Math.max(floor, score)) {
+    score = Math.max(score, editSimilarity(left.squashed, right.squashed, floor));
+  }
+  score = Math.min(NOT_QUITE, score);
+  return score >= floor ? score : null;
 }

@@ -4,8 +4,8 @@ A centralised, auditable register of every user account across all WOSG third-pa
 It answers, at any moment: **who has access to what, at what level, since when, when they last
 used it, and whether they should still have it.**
 
-The register is **manually owned**. Data arrives by per-vendor CSV export and manual entry, not
-live sync. The app's job is to make that manual process fast, consistent and evidenced.
+The register is **manually owned**. Data arrives by per-vendor CSV or Excel export and manual
+entry, not live sync. The app's job is to make that manual process fast, consistent and evidenced.
 
 ### Where things are written down
 
@@ -69,8 +69,8 @@ Every clause of [the brief](./docs/requirements.md), what happened to it, and wh
 
 | § | Requirement | Status | Where |
 |---|---|---|---|
-| 1 | Admin / Vendor owner / Auditor roles, RBAC throughout | ✅ | `lib/auth/policy.ts` (pure, unit-tested), enforced by `lib/auth/guards.ts` in every action and route |
-| 1 | Vendor owner restricted to their own vendors, except read-only aggregates *(configurable)* | ✅ | `vendorScope()` vs `aggregateScope()`; the toggle is the `vendorOwnerAggregateAccess` setting on Admin |
+| 1 | Admin / Vendor owner / Auditor roles, RBAC throughout | ✅ | `lib/auth/policy.ts` (pure, unit-tested), enforced by `lib/auth/guards.ts` in every action and route. `tests/permissions.test.ts` sends every action for real as somebody who may not use it, and checks that nothing in the database changed |
+| 1 | Vendor owner restricted to their own vendors, except read-only aggregates *(configurable)* | 🟡 | `vendorScope()` vs `aggregateScope()`; the toggle is the `vendorOwnerAggregateAccess` setting on Admin. Register, vendors, imports, reviews and the dashboard's worklist are restricted. **People, leaver cases and the audit trail are not**: a vendor owner can read accounts at every vendor there, and can mark any account in a leaver case Removed. See [What is pending](#what-is-pending) |
 | 1 | SSO via Microsoft Entra (OIDC) | ⬜ | Local login is the fallback the brief permits for MVP. Session layer is already provider-agnostic |
 | 2 | Data model — Vendor, VendorInstance, Person, AccessRecord, ImportBatch, ColumnMapping, ReviewCycle/Item, AuditEvent | ✅ | `prisma/schema.prisma` — every field in the brief is present, plus the additions noted below |
 | 3.1 | Vendor & instance CRUD, capture method, exposed-field flags, owner | ✅ | `/vendors`, `actions/vendors.ts` |
@@ -78,21 +78,21 @@ Every clause of [the brief](./docs/requirements.md), what happened to it, and wh
 | 3.2 | Filter and sort on **every** field; saved views | ✅ | `lib/register-query.ts`, shared verbatim with the exports so a download always matches the screen |
 | 3.2 | "N/A – not exposed" as a state distinct from blank, visible and filterable | ✅ | `FieldState` column beside each optional date; see [the decision](#blank-and-na--not-exposed-are-different-things) |
 | 3.3 | One Person per human; cross-vendor view of their whole footprint | ✅ | `/people/[id]` — queries by `personId` with no vendor filter |
-| 3.3 | Manual merge and split of Persons | ✅ | `mergePeople()` / `splitAccountFromPerson()` in `actions/people.ts`; merges tombstone rather than delete |
-| 3.4 | Import: upload → saved mapping → staging → **diff preview** (new / changed / disappeared) → commit | ✅ | `lib/import/{parse,normalise,stage,commit}.ts`, `/import` |
-| 3.4 | Imports idempotent — re-importing the same file changes nothing | ✅ | Acceptance test AC1 |
-| 3.5 | Match by email first, fuzzy name as fallback; never silently guess | ✅ | `lib/matching.ts`. Fuzzy hits are suggestions with a score that a human accepts |
+| 3.3 | Manual merge and split of Persons | ✅ | `mergePeople()` in `actions/people.ts`, which tombstones rather than deletes, and refuses while the two records disagree about whether somebody has left; an account is split off with Unlink on its own page, `linkRecordToPerson()` in `actions/records.ts` |
+| 3.4 | Import: upload → saved mapping → staging → **diff preview** (new / changed / disappeared) → commit | ✅ | `lib/import/`, `/import`. Tested against awkward files in `tests/import-reading.test.ts`, `import-files.test.ts` and `import-safety.test.ts`, and against months of random ones in `import-outcome.test.ts` |
+| 3.4 | Imports idempotent — re-importing the same file changes nothing | ✅ | Acceptance test AC1, and again with the rows in a different order |
+| 3.5 | Match by email first, fuzzy name as fallback; never silently guess | ✅ | `lib/matching.ts`. Fuzzy hits are suggestions with a score that a human accepts. An account already linked to somebody is never moved by an import unless a person says so |
 | 3.6 | HR reconciliation: import an active-employee list | ⬜ | Brief marks it later-phase. See [What is pending](#what-is-pending) |
 | 3.6 | "Leavers with access" report | ✅ | Works off `employeeStatus`; the dashboard's headline figure and a register filter |
 | 3.7 | `dormant` after N months (configurable, default 12) | ✅ | `lib/flags.ts`; N is the `dormantMonths` setting |
 | 3.7 | Vendors not exposing last login → `unverifiable`, never `dormant` | ✅ | Acceptance test AC4 |
 | 3.7 | Upcoming account/password expiry within a configurable window | ✅ | `expiringSoon` / `expired` flags; window is `expiryWindowDays` |
-| 3.8 | Leaver workflow: every account as a checklist, evidence + timestamp, one report | ✅ | `lib/leaver.ts`, `/leavers`; acceptance test AC7 |
+| 3.8 | Leaver workflow: every account as a checklist, evidence + timestamp, one report | ✅ | `lib/leaver.ts`, `/leavers`; acceptance test AC7. A case cannot close while an account linked to them since it was opened is unanswered. Changing a Removed answer puts the account back, here and in a review, unless another answer still says it is gone: `lib/removal.ts` |
 | 3.9 | Review cycles: open, assign per vendor owner, keep/downgrade/remove + notes, progress, exportable close | ✅ | `actions/reviews.ts`, `/reviews` |
 | 3.9 | Challenge prompts — dormant, no justification, permission above role, never reviewed | ✅ | `lib/review-challenges.ts`, all four plus unverifiable and leaver |
 | 3.10 | Append-only audit of every change; history per record and per person | ✅ | `lib/audit.ts`; immutability is [a database trigger](#the-audit-log-cannot-be-edited-even-from-psql), not a convention |
 | 3.11 | Dashboard: per-vendor active/removed, dormant, unmatched, leavers, overdue review, upcoming expiries | ✅ | `/` — and now split into worklist vs assurance, with trends |
-| 3.11 | Export any view to CSV/Excel | ✅ | `lib/export.ts`; every role including auditors |
+| 3.11 | Export any view to CSV/Excel | ✅ | `lib/export.ts`; every role including auditors. Each list and its export share one query, in `lib/register-query.ts` or `lib/list-queries.ts`, so a download holds what is on screen |
 | 3.12 | Notifications — review due, expiry approaching, new dormant accounts | ✅ | Later-phase in the brief, now built. See [Email notifications](#email-notifications). One deviation: the brief says dormant accounts are detected *on import*; detection is on the daily run instead, so an alert can lag an import by up to a day. Flags themselves update immediately |
 
 ### Non-functional requirements (§4)
@@ -134,6 +134,10 @@ Added because the work called for it, not because it was asked for:
 | **Bulk register actions** | Confirming or removing twenty rows one at a time is the difference between a review getting done and not |
 | **Daily snapshots + trend chart** | §3.11 asks for a dashboard; without stored history it could only ever show *now*, never whether things were improving |
 | **Per-vendor data freshness** | A register is only as current as its last upload, and nothing surfaced a vendor nobody had exported in six months |
+| **Excel uploads** | Most vendor screens export `.xlsx`, and converting by hand is where dates get silently rewritten |
+| **Questions about what a file means** | A US export read day first, or "Deactivated" read as Active, is a wrong fact in an audit record. See [the decision](#what-a-file-leaves-unclear-is-asked-never-assumed) |
+| **Refusing to save an out-of-date page** | Saving a form writes every box on it. A page left open while an import ran put the old details back, and could make a removed account live again. The same goes for an answer in a review or a leaver case. `lib/edits.ts` |
+| **"Removed but still listed" flag** | An account everybody believes is gone, and is not, is the one thing a register must not stay quiet about |
 | **In-app user guide** (`/guide`) | A standing request from the repo owner; kept in step with the app by `tests/user-guide.test.ts` |
 | **Schema additions** | `VendorGrant` (a vendor can have more than one owner), `SavedView`, `LeaverCase`/`LeaverAction`/`EvidenceFile`, `DisappearedCandidate`, `StagedRow`, `AppSetting`, `LoginAttempt`, `NotificationLog`, `RegisterSnapshot`, and a `FieldState` column beside each optional date to make §3.2's N/A rule representable |
 
@@ -147,6 +151,8 @@ already made — each is simply not done yet.
 | Item | Brief | Why not, and what it needs |
 |---|---|---|
 | **Microsoft Entra SSO** | §1, Phase 2 | Needs WOSG's own Azure tenant and an app registration, which only the customer can create. `createSession()` already takes a user and issues the cookie, so this is the OIDC code exchange and a callback route. Env scaffolding is in `.env.example` |
+| **Vendor owner limits on people, leavers and the audit trail** | §1 | The other screens check which vendors somebody owns; these three do not. A vendor owner can read every account there, and can mark any account in a leaver case Removed. Needs the same check added. It matters as soon as a vendor owner signs in to a register holding real data |
+| **Opening evidence files** | §3.8 | Files attached to a leaver case are stored and listed by name, but there is no way to open one. Needs a download route, and somewhere permanent to keep the files — see [Before you put real data in](#before-you-put-real-data-in) |
 | **HR reconciliation import** | §3.6, Phase 2 | The biggest remaining *data-quality* gap. `hrReference` and the Left/Unknown statuses exist and the leavers report works off them, but employee status is set by hand — so the leaver flag is only as good as somebody remembering. Needs a bulk import of an HR active-employee list |
 | **Defined retention policy** | §4 | Not defined, so not implemented. The audit trail and removed accounts grow without bound, which is currently the *safe* direction for an audit tool. Needs a policy decision from WOSG first, then a documented, audited expiry job |
 | **Backup schedule** | §4 | A setting on the database provider rather than code. Not yet configured |
@@ -277,8 +283,13 @@ password and break authentication.
 
 ### Before you put real data in
 
-- Set `SEED_DEMO_DATA` to `false` and delete the demo vendors from the app.
-  Everything seeded uses `@wosg.example` addresses, so it is easy to spot.
+- **Start with an empty register.** The demo vendors cannot be deleted from the
+  app, because nothing in it deletes accounts. Instead, in `render.yaml` set
+  `SEED_DEMO_DATA` to `"false"`, add `DATABASE_SCHEMA` with a new name such as
+  `register_live`, and push. That deploy builds an empty register in the new
+  schema, with its own audit trail, and leaves the demo one where it was. Sign in
+  with the `BOOTSTRAP_ADMIN_PASSWORD` value: users, passwords, vendors and
+  settings do not carry over.
 - **Leaver evidence uploads are lost on every deploy on the free web plan** —
   Render's free instances have ephemeral storage. Uncomment the `disk:` block in
   `render.yaml`, move to a paid instance type, and set `EVIDENCE_STORAGE_DIR`
@@ -375,10 +386,20 @@ only be called dormant if we can actually see its last login.
 ### Nothing is guessed about who an account belongs to
 
 On import, an exact match on primary or alternate email links the account to a person
-automatically. A fuzzy name match is only ever a **suggestion**, shown with its similarity score,
-that a human accepts. Anything else stays `unmatched` and is surfaced for follow-up. There is a
-bulk "create people for N unmatched" action for the first import into an empty register, but it
-is never the default.
+automatically, provided nobody is linked to it yet. A fuzzy name match is only ever a
+**suggestion**, shown with its similarity score, that a human accepts. Anything else stays
+`unmatched` and is surfaced for follow-up. There is a bulk "create people for N unmatched" action
+for the first import into an empty register, but it is never the default, and it leaves out
+anybody who might already be there.
+
+An account that already belongs to somebody stays with them. If the file gives an address that
+belongs to someone else, the preview says so and offers the move; it does not make it.
+
+One address is only ever one person, so what is known about any account with it counts for all of
+them (`lib/import/whose.ts`). If another account with the same address is somebody's, at any vendor,
+they are suggested, with that as the reason. If such accounts point to two people, nobody is. If
+the names on them could not be one person's, each row says so and is left for somebody to look at by
+itself. No bulk button gives one address to two people, or makes two new people for it.
 
 ### Imports are staged, previewed, then committed atomically
 
@@ -388,7 +409,33 @@ the live data into three buckets — **new**, **changed** (with exact field-leve
 either all lands or none of it does.
 
 An unmapped source column is not read as "cleared to blank". This is what makes a re-import of an
-unchanged export a genuine no-op rather than a wave of spurious edits.
+unchanged export a genuine no-op rather than a wave of spurious edits. Neither is an empty or
+unreadable last login: the recorded one stays, so one bad export cannot make a whole vendor look
+dormant.
+
+What was previewed is what happens. The commit compares every row with the register again, and if
+anything has moved since the preview it writes nothing and asks for the file to be loaded again.
+
+### What a file leaves unclear is asked, never assumed
+
+Vendor files are ambiguous in ways that produce wrong facts rather than errors. `05/08/2026` is a
+different day in a US export. "Deactivated", "Lapsed" and "Revoked" all mean something, and an
+importer that treats words it does not know as Active turns closed accounts into live ones. An
+empty last login can mean "never" or "we do not say", and only the first makes an account dormant.
+
+So the import uses whatever the file can prove by itself — one `28/07/2026` settles the order for
+its whole column — and asks about the rest. The answers are kept per source column in
+`ColumnMapping.options`, so a question is asked once per vendor. Nothing can be staged until every
+date order and status word is settled, and the server checks that as well as the screen. An empty
+last login is recorded as not captured unless somebody says this vendor means never, and an empty
+expiry unless they say it means no expiry. No status word is ever suggested as Removed.
+
+### An account marked Removed never quietly comes back
+
+If a vendor's file still lists an account the register has as Removed, somebody has to answer
+before the import can be committed. Either it is put back as live, or it stays Removed and is
+flagged `removed_still_listed` until an import no longer lists it. The preview shows who marked it
+Removed and when, and says so in red if it has been signed in to since.
 
 ### Accounts are never hard-deleted
 
@@ -461,6 +508,9 @@ src/lib/
   leaver.ts                   leaver cases and the leaver report
   canonical-fields.ts         the field vocabulary imports map onto
   register-query.ts           filter/sort for the register, shared with exports
+  list-queries.ts             the same for people and the audit trail
+  edits.ts                    refuses to save a page that is out of date
+  removal.ts                  keeps an account in step with a review or leaver answer
   export.ts                   CSV and Excel generation
   auth/policy.ts              pure RBAC decisions (unit-tested)
   auth/guards.ts              server-side enforcement
@@ -469,9 +519,19 @@ src/lib/
   snapshots.ts                daily history of the headline counts, for trends
   freshness.ts                how stale a vendor's upload is, vs its review cycle
   import/
-    parse.ts                  CSV/paste parsing and the messy-date reader
-    normalise.ts              mapping application and validation
+    read-file.ts              CSV, Excel and text files, whatever their encoding
+    workbook-size.ts          refuses a workbook that would use up the server's memory
+    parse.ts                  finds the headings and the rows in them
+    columns.ts                suggests a mapping, and works out what has to be asked
+    dates.ts, status.ts       what one date or one status word means
+    normalise.ts              several rows for one account into one, against the register
+    choices.ts                the answers saved with a vendor's mapping
+    accounts.ts               which account in the register a row is about
+    whose.ts                  who it belongs to, or might
     stage.ts                  staging and the diff
+    preview.ts                how the preview is divided up
+    still-listed.ts           accounts marked Removed that a vendor still lists
+    outcome.ts                what a commit will do, and what it did, in words
     commit.ts                 the transactional commit
 src/app/                      Next.js App Router pages and server actions
 ```
@@ -495,9 +555,15 @@ Distinct from [What is pending](#what-is-pending): these are properties of what 
   packages update.
 - Fuzzy name matching loads all people into memory to score a batch. That is fine for a register
   of this size and would need an index-backed approach at hundreds of thousands of people.
-- Flag recalculation writes one row at a time rather than in bulk. Deliberate at the scale this
-  register is sized for (low thousands of accounts); it would want batching well before ten
-  thousand.
+- An import maps one column to Account status. A vendor that keeps "frozen" or "locked" in a second
+  column can have an account recorded as Active that nobody can sign in to. The mapping screen points
+  out a second column that looks like a status.
+- An import takes up to 5,000 rows. That is a measured limit: committing a file that changed 5,000
+  accounts took the server to about 380 MB of the 512 MB the hosting plan has, and 20,000 stopped it.
+  Moving to a bigger plan is the time to raise `MAX_ROWS` in `import/parse.ts`.
+- A date with a two-digit year is read with the year last, so 26-12-24 is 26 December 2024. A vendor
+  that writes the year first has to give all four digits.
+- Old `.xls` workbooks are refused rather than read. Save them as `.xlsx` or CSV first.
 - Trend snapshots are estate-wide. There is no per-vendor trend, and adding one means a row per
   vendor per day for a breakdown nobody has yet asked to slice.
 - Bulk register actions apply to the rows ticked on the page you are looking at, not to

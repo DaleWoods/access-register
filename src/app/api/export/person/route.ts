@@ -1,9 +1,15 @@
 import type { NextRequest } from "next/server";
-import type { FieldState } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { currentUser } from "@/lib/auth/guards";
-import { exportFilename, exportResponse, toCsv, toXlsx, type ExportColumn } from "@/lib/export";
-import { formatDate, formatDateTime } from "@/components/ui";
+import {
+  exportFilename,
+  exportResponse,
+  statefulText,
+  toCsv,
+  toXlsx,
+  type ExportColumn,
+} from "@/lib/export";
+import { formatDateTime } from "@/components/ui";
 
 /**
  * One person's entire access footprint across every vendor — the cross-vendor
@@ -22,11 +28,6 @@ async function load(personId: string) {
   });
 }
 
-function statefulText(value: Date | null, state: FieldState): string {
-  if (state === "NOT_EXPOSED") return "N/A - not exposed";
-  return value ? formatDate(value) : "";
-}
-
 const COLUMNS: ExportColumn<Row>[] = [
   { header: "Person", value: (r) => r.person?.fullName ?? "" },
   { header: "Person email", value: (r) => r.person?.primaryEmail ?? "" },
@@ -38,9 +39,9 @@ const COLUMNS: ExportColumn<Row>[] = [
   { header: "Role", value: (r) => r.role },
   { header: "Permission level", value: (r) => r.permissionLevel },
   { header: "Account status", value: (r) => r.accountStatus },
-  { header: "Last login", value: (r) => statefulText(r.lastLogin, r.lastLoginState) },
-  { header: "Account expiry", value: (r) => statefulText(r.accountExpiry, r.accountExpiryState) },
-  { header: "Password expiry", value: (r) => statefulText(r.passwordExpiry, r.passwordExpiryState) },
+  { header: "Last login", value: (r) => statefulText(r.lastLogin, r.lastLoginState, "Never") },
+  { header: "Account expiry", value: (r) => statefulText(r.accountExpiry, r.accountExpiryState, "Does not expire") },
+  { header: "Password expiry", value: (r) => statefulText(r.passwordExpiry, r.passwordExpiryState, "Does not expire") },
   { header: "Justification", value: (r) => r.justification },
   { header: "Last confirmed", value: (r) => formatDateTime(r.lastConfirmed) },
   { header: "Flags", value: (r) => r.flags.join(" | ") },

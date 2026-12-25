@@ -2,8 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { AccountStatus, FieldState, Prisma } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import type { AccessRecord, AccountStatus, FieldState, Prisma } from "@prisma/client";
+import { prisma, type Tx } from "@/lib/db";
 import { requireRecordEdit, requireVendorEdit, requireWriter, toActor, type CurrentUser } from "@/lib/auth/guards";
 import { canEditVendor } from "@/lib/auth/policy";
 import {
@@ -13,6 +13,7 @@ import {
   recordDiff,
   type AuditContext,
 } from "@/lib/audit";
+import { ACCOUNT_FIELDS, fingerprint, isOutOfDate } from "@/lib/edits";
 import { refreshFlagsForRecords } from "@/lib/flags";
 import { buildMatchKey, normaliseEmail } from "@/lib/matching";
 
@@ -20,25 +21,6 @@ import { buildMatchKey, normaliseEmail } from "@/lib/matching";
  * Manual maintenance of register rows — the path for vendors with no export,
  * and for correcting anything an import got wrong. Every write is audited.
  */
-
-const EDITABLE_FIELDS = [
-  "rawUsername",
-  "rawEmail",
-  "role",
-  "permissionLevel",
-  "accountStatus",
-  "accountCreated",
-  "accountExpiry",
-  "passwordExpiry",
-  "lastLogin",
-  "accountCreatedState",
-  "accountExpiryState",
-  "passwordExpiryState",
-  "lastLoginState",
-  "justification",
-  "personId",
-  "instanceId",
-];
 
 function contextFor(
   user: { id: string; fullName: string; email: string },
@@ -55,22 +37,33 @@ function readDate(formData: FormData, key: string): Date | null {
 }
 
 /**
- * A date field's state follows its value, unless the operator has explicitly
- * marked it "N/A - not exposed". That distinction is the whole point, so it is
- * never inferred away.
+ * A date and its state, which have to agree. "Never" and "N/A" are only recorded
+ * when somebody has said so: a date that has been emptied is just not captured.
  */
-function readState(formData: FormData, key: string, value: Date | null): FieldState {
-  const explicit = String(formData.get(`${key}State`) ?? "");
-  if (explicit === "NOT_EXPOSED") return "NOT_EXPOSED";
-  if (value) return "CAPTURED";
-  return explicit === "CAPTURED" ? "CAPTURED" : "BLANK";
+function readDateAndState(
+  formData: FormData,
+  key: "accountCreated" | "accountExpiry" | "passwordExpiry" | "lastLogin",
+  before?: AccessRecord,
+): { date: Date | null; state: FieldState } {
+  const said = String(formData.get(`${key}State`) ?? "");
+  // From before the vendor stopped giving it. The form has no room to show it, so
+  // it is only given up when somebody changes a date to "N/A" themselves.
+  const underneath = before?.[`${key}State`] === "NOT_EXPOSED" ? before[key] : null;
+  if (said === "NOT_EXPOSED") return { date: underneath, state: "NOT_EXPOSED" };
+  if (said === "NEVER" && key !== "accountCreated") return { date: null, state: "CAPTURED" };
+  const date = readDate(formData, key);
+  if (!date) return { date: null, state: "BLANK" };
+  // The form only shows the day, so an unchanged one keeps the time it had.
+  const held = before?.[key];
+  const sameDay = held?.toISOString().slice(0, 10) === date.toISOString().slice(0, 10);
+  return { date: held && sameDay ? held : date, state: "CAPTURED" };
 }
 
-function readFields(formData: FormData) {
-  const accountCreated = readDate(formData, "accountCreated");
-  const accountExpiry = readDate(formData, "accountExpiry");
-  const passwordExpiry = readDate(formData, "passwordExpiry");
-  const lastLogin = readDate(formData, "lastLogin");
+function readFields(formData: FormData, before?: AccessRecord) {
+  const accountCreated = readDateAndState(formData, "accountCreated", before);
+  const accountExpiry = readDateAndState(formData, "accountExpiry", before);
+  const passwordExpiry = readDateAndState(formData, "passwordExpiry", before);
+  const lastLogin = readDateAndState(formData, "lastLogin", before);
 
   return {
     rawUsername: String(formData.get("rawUsername") ?? "").trim(),
@@ -79,17 +72,27 @@ function readFields(formData: FormData) {
     permissionLevel: String(formData.get("permissionLevel") ?? "").trim(),
     accountStatus: (String(formData.get("accountStatus") ?? "ACTIVE") || "ACTIVE") as AccountStatus,
     justification: String(formData.get("justification") ?? "").trim(),
-    accountCreated,
-    accountExpiry,
-    passwordExpiry,
-    lastLogin,
-    accountCreatedState: readState(formData, "accountCreated", accountCreated),
-    accountExpiryState: readState(formData, "accountExpiry", accountExpiry),
-    passwordExpiryState: readState(formData, "passwordExpiry", passwordExpiry),
-    lastLoginState: readState(formData, "lastLogin", lastLogin),
-    personId: String(formData.get("personId") ?? "") || null,
+    accountCreated: accountCreated.date,
+    accountExpiry: accountExpiry.date,
+    passwordExpiry: passwordExpiry.date,
+    lastLogin: lastLogin.date,
+    accountCreatedState: accountCreated.state,
+    accountExpiryState: accountExpiry.state,
+    passwordExpiryState: passwordExpiry.state,
+    lastLoginState: lastLogin.state,
     instanceId: String(formData.get("instanceId") ?? "") || null,
   };
+}
+
+/** The form only offers the vendor's own instances, but the form is not what decides. */
+async function requireOwnInstance(
+  vendorId: string,
+  instanceId: string | null,
+  db: Pick<Tx, "vendorInstance"> = prisma,
+): Promise<void> {
+  if (!instanceId) return;
+  const found = await db.vendorInstance.count({ where: { id: instanceId, vendorId } });
+  if (!found) throw new Error("That instance belongs to a different vendor");
 }
 
 export async function createRecord(formData: FormData): Promise<void> {
@@ -100,12 +103,14 @@ export async function createRecord(formData: FormData): Promise<void> {
   const fields = readFields(formData);
   const matchKey = buildMatchKey(fields.rawUsername, fields.rawEmail);
   if (!matchKey) throw new Error("Enter a username or an email address");
+  await requireOwnInstance(vendorId, fields.instanceId);
 
   const vendor = await prisma.vendor.findUniqueOrThrow({ where: { id: vendorId } });
 
   const created = await prisma.accessRecord.create({
     data: {
       ...fields,
+      personId: String(formData.get("personId") ?? "") || null,
       vendorId,
       instanceKey: fields.instanceId ?? "",
       matchKey,
@@ -132,29 +137,40 @@ export async function updateRecord(formData: FormData): Promise<void> {
   const { user } = await requireRecordEdit(id);
   const context = contextFor(user);
 
-  const before = await prisma.accessRecord.findUniqueOrThrow({ where: { id } });
-  const fields = readFields(formData);
-  const matchKey = buildMatchKey(fields.rawUsername, fields.rawEmail);
-  if (!matchKey) throw new Error("Enter a username or an email address");
+  const saved = await prisma.$transaction(async (tx) => {
+    // Written to first, unchanged. An import that is changing this account has
+    // done the same, so this waits for it, and then sees what it did.
+    const before = await tx.accessRecord.update({ where: { id }, data: { id } });
+    const fields = readFields(formData, before);
+    const matchKey = buildMatchKey(fields.rawUsername, fields.rawEmail);
+    if (!matchKey) throw new Error("Enter a username or an email address");
+    await requireOwnInstance(before.vendorId, fields.instanceId, tx);
+    if (isOutOfDate(formData.get("seen"), before, fields, ACCOUNT_FIELDS)) return false;
 
-  const updated = await prisma.accessRecord.update({
-    where: { id },
-    data: {
-      ...fields,
-      matchKey,
-      instanceKey: fields.instanceId ?? "",
-      lastConfirmed: new Date(),
-    } as Prisma.AccessRecordUncheckedUpdateInput,
+    const updated = await tx.accessRecord.update({
+      where: { id },
+      data: {
+        ...fields,
+        matchKey,
+        instanceKey: fields.instanceId ?? "",
+        lastConfirmed: new Date(),
+        // Only means anything while the account is marked Removed. Left behind, it
+        // would raise the flag again the next time somebody removed it.
+        ...(fields.accountStatus === "REMOVED" ? {} : { stillListedAt: null }),
+      } as Prisma.AccessRecordUncheckedUpdateInput,
+    });
+    await recordDiff({
+      db: tx,
+      entityType: "AccessRecord",
+      entityId: id,
+      context,
+      before: before as unknown as Record<string, unknown>,
+      after: updated as unknown as Record<string, unknown>,
+      fields: ACCOUNT_FIELDS,
+    });
+    return true;
   });
-
-  await recordDiff({
-    entityType: "AccessRecord",
-    entityId: id,
-    context,
-    before: before as unknown as Record<string, unknown>,
-    after: updated as unknown as Record<string, unknown>,
-    fields: EDITABLE_FIELDS,
-  });
+  if (!saved) redirect(`/register/${id}?problem=changed`);
   await refreshFlagsForRecords([id]);
 
   revalidatePath(`/register/${id}`);
@@ -169,6 +185,8 @@ export async function confirmRecord(formData: FormData): Promise<void> {
   const context = contextFor(user);
 
   const before = await prisma.accessRecord.findUniqueOrThrow({ where: { id } });
+  // What they looked at is not what is there now, so they have not confirmed it.
+  if (formData.get("seen") !== fingerprint(before, ACCOUNT_FIELDS)) redirect(`/register/${id}?problem=changed`);
   const updated = await prisma.accessRecord.update({
     where: { id },
     data: { lastConfirmed: new Date() },
@@ -188,8 +206,9 @@ export async function confirmRecord(formData: FormData): Promise<void> {
 }
 
 /**
- * Link an account to a person, or create a person for it.
- * There is no unlink-and-forget: the change is written to history like any other.
+ * Link an account to a person, create a person for it, or say that it belongs to
+ * nobody here. All of it is written to history, and an import reads that history:
+ * it will not link an account back to somebody it was unlinked from.
  */
 export async function linkRecordToPerson(formData: FormData): Promise<void> {
   const id = String(formData.get("id") ?? "");
@@ -197,9 +216,11 @@ export async function linkRecordToPerson(formData: FormData): Promise<void> {
   const context = contextFor(user);
 
   const before = await prisma.accessRecord.findUniqueOrThrow({ where: { id } });
-  let personId = String(formData.get("personId") ?? "") || null;
+  const mode = String(formData.get("mode") ?? "");
+  let personId = mode === "unlink" ? null : String(formData.get("personId") ?? "");
+  if (personId === "" && mode !== "create") throw new Error("Choose a person");
 
-  if (String(formData.get("mode")) === "create") {
+  if (mode === "create") {
     const fullName = String(formData.get("fullName") ?? "").trim();
     if (!fullName) throw new Error("Enter the person's name");
     const email = normaliseEmail(String(formData.get("primaryEmail") ?? "")) || null;

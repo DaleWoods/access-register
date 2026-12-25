@@ -2,10 +2,15 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { requireUser, toActor } from "@/lib/auth/guards";
 import { canWrite, vendorScope } from "@/lib/auth/policy";
+import { Pager } from "@/components/pager";
 import { Alert, Card, EmptyState, PageHeader, ReadOnlyNotice, formatDateTime } from "@/components/ui";
+import { readChoices } from "@/lib/import/choices";
+import { describeOutcome, type Outcome } from "@/lib/import/outcome";
 import { ImportWizard } from "./import-wizard";
 
 export const dynamic = "force-dynamic";
+
+const PAGE_SIZE = 25;
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -18,40 +23,47 @@ export default async function ImportPage({ searchParams }: Props) {
   const params = await searchParams;
   const user = await requireUser();
   const scope = vendorScope(toActor(user));
+  const mayImport = canWrite(user.role);
+  const page = Math.max(1, Number.parseInt(one(params, "page") ?? "1", 10) || 1);
+  const theirs = scope ? { vendorId: { in: scope } } : {};
 
-  if (!canWrite(user.role)) {
-    return (
-      <>
-        <PageHeader title="Import" />
-        <ReadOnlyNotice />
-      </>
-    );
-  }
-
-  const [vendors, recent] = await Promise.all([
-    prisma.vendor.findMany({
-      where: { isArchived: false, ...(scope ? { id: { in: scope } } : {}) },
-      orderBy: { name: "asc" },
-      include: {
-        instances: { where: { isArchived: false }, orderBy: { name: "asc" } },
-        columnMappings: { orderBy: [{ isDefault: "desc" }, { name: "asc" }] },
-      },
-    }),
+  const [vendors, staged, batches, total] = await Promise.all([
+    mayImport
+      ? prisma.vendor.findMany({
+          where: { isArchived: false, ...(scope ? { id: { in: scope } } : {}) },
+          orderBy: { name: "asc" },
+          include: {
+            instances: { where: { isArchived: false }, orderBy: { name: "asc" } },
+            columnMappings: { orderBy: [{ isDefault: "desc" }, { name: "asc" }] },
+          },
+        })
+      : [],
+    mayImport
+      ? prisma.importBatch.findMany({
+          where: { ...theirs, status: "STAGED" },
+          orderBy: { createdAt: "desc" },
+          include: { vendor: true },
+        })
+      : [],
     prisma.importBatch.findMany({
-      where: scope ? { vendorId: { in: scope } } : {},
+      where: theirs,
       orderBy: { createdAt: "desc" },
-      take: 15,
+      skip: (page - 1) * PAGE_SIZE,
+      take: PAGE_SIZE,
       include: { vendor: true, importedBy: true },
     }),
+    prisma.importBatch.count({ where: theirs }),
   ]);
-
-  const staged = recent.filter((b) => b.status === "STAGED");
 
   return (
     <>
       <PageHeader
         title="Import"
-        subtitle="Upload a vendor export, map its columns once, then review exactly what will change before anything is committed."
+        subtitle={
+          mayImport
+            ? "Upload a vendor export, map its columns once, then review exactly what will change before anything is committed."
+            : "Every vendor export that has been loaded: what was in it, what was decided, and what changed."
+        }
       />
 
       {staged.length ? (
@@ -73,7 +85,9 @@ export default async function ImportPage({ searchParams }: Props) {
         </div>
       ) : null}
 
-      {vendors.length === 0 ? (
+      {!mayImport ? (
+        <ReadOnlyNotice />
+      ) : vendors.length === 0 ? (
         <Card>
           <div className="card-body text-sm text-slate-600">
             There are no vendors set up yet. <Link href="/vendors" className="link">Add a vendor</Link>{" "}
@@ -82,15 +96,25 @@ export default async function ImportPage({ searchParams }: Props) {
         </Card>
       ) : (
         <ImportWizard
-          vendors={vendors}
+          vendors={vendors.map((vendor) => ({
+            id: vendor.id,
+            name: vendor.name,
+            instances: vendor.instances.map(({ id, name }) => ({ id, name })),
+            mappings: vendor.columnMappings.map((m) => ({
+              name: m.name,
+              isDefault: m.isDefault,
+              mapping: m.mapping as Record<string, string>,
+              choices: readChoices(m.options),
+            })),
+          }))}
           initialVendorId={one(params, "vendorId")}
           initialInstanceId={one(params, "instanceId")}
         />
       )}
 
       <div className="mt-6">
-        <Card title="Recent import batches" className="overflow-hidden">
-          {recent.length === 0 ? (
+        <Card title={`Imports (${total})`} className="overflow-hidden">
+          {total === 0 ? (
             <EmptyState>No imports yet.</EmptyState>
           ) : (
             <div className="overflow-x-auto">
@@ -107,9 +131,8 @@ export default async function ImportPage({ searchParams }: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {recent.map((batch) => {
-                    const summary = batch.summary as Record<string, unknown>;
-                    const committed = summary.committed as Record<string, number> | undefined;
+                  {batches.map((batch) => {
+                    const { committed } = batch.summary as { committed?: Partial<Outcome> };
                     return (
                       <tr key={batch.id}>
                         <td className="whitespace-nowrap text-xs">
@@ -136,11 +159,7 @@ export default async function ImportPage({ searchParams }: Props) {
                           </span>
                         </td>
                         <td className="text-xs">{batch.importedBy.fullName}</td>
-                        <td className="text-xs text-slate-600">
-                          {committed
-                            ? `${committed.created} new, ${committed.updated} updated, ${committed.unchanged} unchanged, ${committed.removed} removed`
-                            : "—"}
-                        </td>
+                        <td className="text-xs text-slate-600">{committed ? describeOutcome(committed) : "—"}</td>
                       </tr>
                     );
                   })}
@@ -148,6 +167,7 @@ export default async function ImportPage({ searchParams }: Props) {
               </table>
             </div>
           )}
+          <Pager page={page} pages={Math.ceil(total / PAGE_SIZE)} href={(n) => `/import?page=${n}`} />
         </Card>
       </div>
     </>

@@ -42,8 +42,12 @@ export async function saveLeaverAction(formData: FormData): Promise<void> {
   const actionId = String(formData.get("actionId") ?? "");
   const action = String(formData.get("action") ?? "PENDING") as LeaverActionType;
   const evidenceNote = String(formData.get("evidenceNote") ?? "").trim();
+  const caseId = String(formData.get("caseId") ?? "");
 
-  await recordLeaverAction({ actionId, action, evidenceNote, user });
+  const seen = formData.get("seen");
+  if (!(await recordLeaverAction({ actionId, action, evidenceNote, seen, user }))) {
+    redirect(`/leavers/${caseId}?problem=changed&at=${encodeURIComponent(actionId)}`);
+  }
 
   // Optional evidence upload: a confirmation screenshot, an email, a ticket PDF.
   const file = formData.get("evidence");
@@ -51,7 +55,6 @@ export async function saveLeaverAction(formData: FormData): Promise<void> {
     await storeEvidence(actionId, file);
   }
 
-  const caseId = String(formData.get("caseId") ?? "");
   revalidatePath(`/leavers/${caseId}`);
   redirect(`/leavers/${caseId}`);
 }
@@ -88,7 +91,7 @@ export async function finishLeaverCase(formData: FormData): Promise<void> {
   const user = await requireWriter();
   const caseId = String(formData.get("caseId") ?? "");
 
-  await closeLeaverCase({ caseId, user });
+  const closed = await closeLeaverCase({ caseId, user });
   revalidatePath(`/leavers/${caseId}`);
-  redirect(`/leavers/${caseId}`);
+  redirect(`/leavers/${caseId}${closed ? "" : "?problem=open"}`);
 }

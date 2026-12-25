@@ -23,6 +23,7 @@ export const FLAGS = {
   noJustification: "no_justification",
   neverReviewed: "never_reviewed",
   reviewOverdue: "review_overdue",
+  removedStillListed: "removed_still_listed",
 } as const;
 
 export type FlagKey = (typeof FLAGS)[keyof typeof FLAGS];
@@ -38,6 +39,7 @@ export const FLAG_LABELS: Record<FlagKey, string> = {
   no_justification: "No justification",
   never_reviewed: "Never reviewed",
   review_overdue: "Review overdue",
+  removed_still_listed: "Removed but still listed",
 };
 
 export const FLAG_DESCRIPTIONS: Record<FlagKey, string> = {
@@ -50,7 +52,9 @@ export const FLAG_DESCRIPTIONS: Record<FlagKey, string> = {
   expired: "Account or password expiry has already passed.",
   no_justification: "No recorded reason for this access.",
   never_reviewed: "This account has never been confirmed or reviewed by a human.",
-  review_overdue: "Not reviewed within this vendor's review frequency.",
+  review_overdue: "Not reviewed or confirmed within this vendor's review frequency.",
+  removed_still_listed:
+    "Marked Removed here, but the vendor's latest export still lists it as an account that exists.",
 };
 
 export type FlagInput = {
@@ -67,6 +71,7 @@ export type FlagInput = {
   lastConfirmed: Date | null;
   lastReviewedAt: Date | null;
   reviewFrequencyMonths: number;
+  stillListedAt: Date | null;
 };
 
 function monthsAgo(from: Date, months: number): Date {
@@ -92,8 +97,13 @@ export function computeFlags(
   if (!input.personId) flags.add(FLAGS.unmatched);
 
   // A removed account is history. Dormancy, expiry and review pressure no
-  // longer apply to it, so we stop flagging beyond the matching gap above.
-  if (input.accountStatus === "REMOVED") return [...flags];
+  // longer apply to it, so we stop flagging beyond the matching gap above —
+  // unless the vendor says it is not gone at all, which is the one thing about
+  // a removed account that must not be allowed to go quiet.
+  if (input.accountStatus === "REMOVED") {
+    if (input.stillListedAt) flags.add(FLAGS.removedStillListed);
+    return [...flags].sort();
+  }
 
   // --- Dormancy, and its honest alternatives -------------------------------
   if (input.lastLoginState === "NOT_EXPOSED") {
@@ -125,7 +135,9 @@ export function computeFlags(
   // --- Review hygiene ------------------------------------------------------
   if (!input.justification.trim()) flags.add(FLAGS.noJustification);
 
-  const lastHumanTouch = input.lastReviewedAt ?? input.lastConfirmed;
+  const lastHumanTouch = [input.lastReviewedAt, input.lastConfirmed]
+    .flatMap((date) => date ?? [])
+    .sort((a, b) => +b - +a)[0];
   if (!lastHumanTouch) {
     flags.add(FLAGS.neverReviewed);
   } else if (lastHumanTouch < monthsAgo(now, input.reviewFrequencyMonths)) {
@@ -135,7 +147,8 @@ export function computeFlags(
   return [...flags].sort();
 }
 
-type RecordForFlags = FlagInput & { id: string; flags: string[] };
+/** Small enough for one query's parameters, large enough to keep queries few. */
+const FLAG_BATCH = 500;
 
 /**
  * Recompute and persist flags for a set of records.
@@ -146,67 +159,64 @@ export async function refreshFlagsForRecords(recordIds: string[]): Promise<numbe
   if (recordIds.length === 0) return 0;
   const settings = await getSettings();
   const now = new Date();
-
-  const records = await prisma.accessRecord.findMany({
-    where: { id: { in: recordIds } },
-    select: {
-      id: true,
-      flags: true,
-      accountStatus: true,
-      personId: true,
-      lastLogin: true,
-      lastLoginState: true,
-      accountExpiry: true,
-      accountExpiryState: true,
-      passwordExpiry: true,
-      passwordExpiryState: true,
-      justification: true,
-      lastConfirmed: true,
-      lastReviewedAt: true,
-      person: { select: { employeeStatus: true } },
-      vendor: { select: { reviewFrequencyMonths: true } },
-    },
-  });
-
   let updated = 0;
-  for (const r of records) {
-    const input: RecordForFlags = {
-      id: r.id,
-      flags: r.flags,
-      accountStatus: r.accountStatus,
-      personId: r.personId,
-      personEmployeeStatus: r.person?.employeeStatus ?? null,
-      lastLogin: r.lastLogin,
-      lastLoginState: r.lastLoginState,
-      accountExpiry: r.accountExpiry,
-      accountExpiryState: r.accountExpiryState,
-      passwordExpiry: r.passwordExpiry,
-      passwordExpiryState: r.passwordExpiryState,
-      justification: r.justification,
-      lastConfirmed: r.lastConfirmed,
-      lastReviewedAt: r.lastReviewedAt,
-      reviewFrequencyMonths: r.vendor.reviewFrequencyMonths,
-    };
-    const next = computeFlags(input, settings, now);
-    const same =
-      next.length === r.flags.length && next.every((f, i) => f === [...r.flags].sort()[i]);
-    if (same) continue;
 
-    await prisma.accessRecord.update({
-      where: { id: r.id },
-      data: { flags: next, flagsSyncedAt: now },
+  for (let i = 0; i < recordIds.length; i += FLAG_BATCH) {
+    const records = await prisma.accessRecord.findMany({
+      where: { id: { in: recordIds.slice(i, i + FLAG_BATCH) } },
+      select: {
+        id: true,
+        flags: true,
+        accountStatus: true,
+        personId: true,
+        lastLogin: true,
+        lastLoginState: true,
+        accountExpiry: true,
+        accountExpiryState: true,
+        passwordExpiry: true,
+        passwordExpiryState: true,
+        justification: true,
+        lastConfirmed: true,
+        lastReviewedAt: true,
+        stillListedAt: true,
+        person: { select: { employeeStatus: true } },
+        vendor: { select: { reviewFrequencyMonths: true } },
+      },
     });
-    updated += 1;
+
+    // Most accounts share one of a handful of flag combinations, so write each
+    // combination once rather than each account.
+    const byFlags = new Map<string, { flags: FlagKey[]; ids: string[] }>();
+    for (const { person, vendor, ...record } of records) {
+      const next = computeFlags(
+        {
+          ...record,
+          personEmployeeStatus: person?.employeeStatus ?? null,
+          reviewFrequencyMonths: vendor.reviewFrequencyMonths,
+        },
+        settings,
+        now,
+      );
+      const key = [...next].sort().join(",");
+      if (key === [...record.flags].sort().join(",")) continue;
+      const group = byFlags.get(key);
+      if (group) group.ids.push(record.id);
+      else byFlags.set(key, { flags: next, ids: [record.id] });
+    }
+
+    for (const { flags, ids } of byFlags.values()) {
+      await prisma.accessRecord.updateMany({
+        where: { id: { in: ids } },
+        data: { flags, flagsSyncedAt: now },
+      });
+      updated += ids.length;
+    }
   }
   return updated;
 }
 
-/** Recompute flags across the whole register, in batches. */
+/** Recompute flags across the whole register. */
 export async function refreshAllFlags(): Promise<number> {
-  const ids = await prisma.accessRecord.findMany({ select: { id: true } });
-  let updated = 0;
-  for (let i = 0; i < ids.length; i += 500) {
-    updated += await refreshFlagsForRecords(ids.slice(i, i + 500).map((r) => r.id));
-  }
-  return updated;
+  const records = await prisma.accessRecord.findMany({ select: { id: true } });
+  return refreshFlagsForRecords(records.map((r) => r.id));
 }

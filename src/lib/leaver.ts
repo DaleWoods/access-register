@@ -1,5 +1,5 @@
-import type { LeaverActionType } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import type { AccountStatus, LeaverActionType, LeaverCase } from "@prisma/client";
+import { prisma, type Tx } from "@/lib/db";
 import {
   actorFrom,
   newCorrelationId,
@@ -8,7 +8,9 @@ import {
   recordEvent,
   type AuditContext,
 } from "@/lib/audit";
+import { ANSWER_FIELDS, isOutOfDate, shownAnswer } from "@/lib/edits";
 import { refreshFlagsForRecords } from "@/lib/flags";
+import { followAnswer } from "@/lib/removal";
 
 /**
  * The leaver workflow.
@@ -27,6 +29,40 @@ function contextFor(user: Actor, correlationId?: string): AuditContext {
     source: "LEAVER_PROCESS",
     correlationId: correlationId ?? newCorrelationId(),
   };
+}
+
+/**
+ * Accounts that were removed before are on the checklist too, so that the report is
+ * the complete picture, but there is nothing to do about them.
+ */
+const newLine = (caseId: string, account: { id: string; accountStatus: AccountStatus }) => ({
+  caseId,
+  accessRecordId: account.id,
+  action: (account.accountStatus === "REMOVED" ? "NOT_APPLICABLE" : "PENDING") as LeaverActionType,
+});
+
+/**
+ * Put any account that has become theirs since on an open case. The checklist is made
+ * when the case is opened, and an import or a merge can give them more after that.
+ */
+export async function addMissingAccounts(
+  tx: Tx,
+  { id, personId }: Pick<LeaverCase, "id" | "personId">,
+  context: AuditContext,
+): Promise<void> {
+  const missing = await tx.accessRecord.findMany({
+    where: { personId, leaverActions: { none: { case: { personId, status: "OPEN" } } } },
+    select: { id: true, accountStatus: true },
+  });
+  if (!missing.length) return;
+  await tx.leaverAction.createMany({ data: missing.map((account) => newLine(id, account)) });
+  await recordEvent({
+    db: tx,
+    entityType: "LeaverCase",
+    entityId: id,
+    context,
+    newValue: `${missing.length} account(s) added to the checklist, linked to them since it was opened`,
+  });
 }
 
 export async function openLeaverCase(args: {
@@ -48,8 +84,7 @@ export async function openLeaverCase(args: {
   });
   if (existingOpen) return existingOpen;
 
-  // Every account, every vendor. Already-removed accounts are included so the
-  // report is a complete picture, but they start as NOT_APPLICABLE.
+  // Every account, every vendor.
   const records = await prisma.accessRecord.findMany({
     where: { personId },
     select: { id: true, accountStatus: true },
@@ -65,13 +100,7 @@ export async function openLeaverCase(args: {
     });
 
     if (records.length) {
-      await tx.leaverAction.createMany({
-        data: records.map((r) => ({
-          caseId: created.id,
-          accessRecordId: r.id,
-          action: (r.accountStatus === "REMOVED" ? "NOT_APPLICABLE" : "PENDING") as LeaverActionType,
-        })),
-      });
+      await tx.leaverAction.createMany({ data: records.map((r) => newLine(created.id, r)) });
     }
 
     if (markAsLeft && person.employeeStatus !== "LEFT") {
@@ -112,24 +141,38 @@ export async function openLeaverCase(args: {
   return leaverCase;
 }
 
+/**
+ * Save one answer on the checklist. False if it came from a page that was out of date:
+ * somebody else has answered since, or closed the case, and nothing is saved.
+ */
 export async function recordLeaverAction(args: {
   actionId: string;
   action: LeaverActionType;
   evidenceNote: string;
+  /** What the page showed. Only left out by something that is not a page. */
+  seen?: FormDataEntryValue | null;
   user: Actor;
-}) {
-  const { actionId, action, evidenceNote, user } = args;
+}): Promise<boolean> {
+  const { actionId, action, evidenceNote, seen, user } = args;
   const context = contextFor(user);
 
-  const existing = await prisma.leaverAction.findUnique({
-    where: { id: actionId },
-    include: { accessRecord: true },
-  });
-  if (!existing) throw new Error("Leaver action not found");
-
+  const line = await prisma.leaverAction.findUnique({ where: { id: actionId } });
+  if (!line) throw new Error("Leaver action not found");
+  const [id, caseId] = [line.accessRecordId, line.caseId];
   const now = new Date();
 
-  await prisma.$transaction(async (tx) => {
+  const saved = await prisma.$transaction(async (tx) => {
+    // Written to first, unchanged, so that nothing about them can change meanwhile.
+    const account = await tx.accessRecord.update({ where: { id }, data: { id } });
+    const { status } = await tx.leaverCase.update({ where: { id: caseId }, data: { id: caseId } });
+    const before = await tx.leaverAction.findUniqueOrThrow({ where: { id: actionId } });
+    if (status === "CLOSED") return false;
+    if (seen !== undefined) {
+      const shown = shownAnswer(before.action, before.evidenceNote, account);
+      const after = { answer: action, note: evidenceNote, ...(action === "REMOVED" ? { removed: true } : {}) };
+      if (isOutOfDate(seen, shown, after, ANSWER_FIELDS)) return false;
+    }
+
     await tx.leaverAction.update({
       where: { id: actionId },
       data: {
@@ -141,66 +184,52 @@ export async function recordLeaverAction(args: {
     });
 
     // Marking the checklist item Removed is what actually removes the access.
-    if (action === "REMOVED" && existing.accessRecord.accountStatus !== "REMOVED") {
-      await tx.accessRecord.update({
-        where: { id: existing.accessRecordId },
-        data: { accountStatus: "REMOVED", lastConfirmed: now },
-      });
-      await recordChanges({
-        db: tx,
-        entityType: "AccessRecord",
-        entityId: existing.accessRecordId,
-        context,
-        changes: [
-          {
-            field: "accountStatus",
-            oldValue: existing.accessRecord.accountStatus,
-            newValue: "REMOVED",
-          },
-        ],
-      });
-    }
-
-    if (action === "RETAINED") {
-      await tx.accessRecord.update({
-        where: { id: existing.accessRecordId },
-        data: { lastConfirmed: now },
-      });
+    await followAnswer(
+      tx,
+      account,
+      { removedBefore: before.action === "REMOVED", removedNow: action === "REMOVED" },
+      context,
+    );
+    if (action === "REMOVED" || action === "RETAINED") {
+      await tx.accessRecord.update({ where: { id }, data: { lastConfirmed: now } });
     }
 
     await recordEvent({
       db: tx,
       entityType: "AccessRecord",
-      entityId: existing.accessRecordId,
+      entityId: id,
       context,
       field: "leaver_action",
       newValue: `${action}${evidenceNote ? ` — evidence: ${evidenceNote}` : ""}`,
     });
+    return true;
   });
 
-  await refreshFlagsForRecords([existing.accessRecordId]);
+  if (saved) await refreshFlagsForRecords([id]);
+  return saved;
 }
 
-export async function closeLeaverCase(args: { caseId: string; user: Actor }) {
-  const context = contextFor(args.user);
-  const pending = await prisma.leaverAction.count({
-    where: { caseId: args.caseId, action: "PENDING" },
-  });
-  if (pending > 0) {
-    throw new Error(`${pending} account(s) still have no action recorded`);
-  }
+/** Close a case. False if an account of theirs still has no answer, and it stays open. */
+export async function closeLeaverCase({ caseId, user }: { caseId: string; user: Actor }): Promise<boolean> {
+  const context = contextFor(user);
+  return prisma.$transaction(async (tx) => {
+    const leaverCase = await tx.leaverCase.update({ where: { id: caseId }, data: { id: caseId } });
+    if (leaverCase.status === "CLOSED") return true;
 
-  const closed = await prisma.leaverCase.update({
-    where: { id: args.caseId },
-    data: { status: "CLOSED", closedAt: new Date() },
+    // What is closed is the proof that every account was dealt with.
+    await addMissingAccounts(tx, leaverCase, context);
+    if (await tx.leaverAction.count({ where: { caseId, action: "PENDING" } })) return false;
+
+    await tx.leaverCase.update({ where: { id: caseId }, data: { status: "CLOSED", closedAt: new Date() } });
+    await recordEvent({
+      db: tx,
+      entityType: "LeaverCase",
+      entityId: caseId,
+      context,
+      newValue: "leaver case closed — all accounts actioned",
+    });
+    return true;
   });
-  await recordEvent({
-    entityType: "LeaverCase",
-    entityId: args.caseId,
-    context,
-    newValue: "leaver case closed — all accounts actioned",
-  });
-  return closed;
 }
 
 export type LeaverReportLine = {

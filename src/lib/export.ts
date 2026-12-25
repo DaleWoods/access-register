@@ -1,3 +1,4 @@
+import type { FieldState } from "@prisma/client";
 import ExcelJS from "exceljs";
 
 /**
@@ -10,6 +11,13 @@ export type ExportColumn<T> = {
   value: (row: T) => string | number | null;
 };
 
+/** A date that may be genuinely absent, as text somebody can read in Excel. */
+export function statefulText(value: Date | null, state: FieldState, none = ""): string {
+  if (state === "NOT_EXPOSED") return "N/A - not exposed";
+  if (value) return value.toISOString().slice(0, 10);
+  return state === "CAPTURED" ? none : "";
+}
+
 function escapeCsv(value: string | number | null): string {
   if (value === null || value === undefined) return "";
   const text = String(value);
@@ -18,11 +26,17 @@ function escapeCsv(value: string | number | null): string {
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-export function toCsv<T>(rows: T[], columns: ExportColumn<T>[]): string {
-  const lines = [columns.map((c) => escapeCsv(c.header)).join(",")];
-  for (const row of rows) {
-    lines.push(columns.map((c) => escapeCsv(c.value(row))).join(","));
-  }
+/** `above` is for lines that belong over the headings, so a report can stand alone. */
+export function toCsv<T>(
+  rows: T[],
+  columns: ExportColumn<T>[],
+  above: (string | number | null)[][] = [],
+): string {
+  const lines = [
+    ...above,
+    columns.map((c) => c.header),
+    ...rows.map((row) => columns.map((c) => c.value(row))),
+  ].map((cells) => cells.map(escapeCsv).join(","));
   // BOM so Excel opens UTF-8 correctly on a Windows estate.
   return `﻿${lines.join("\r\n")}\r\n`;
 }

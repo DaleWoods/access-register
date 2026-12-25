@@ -3,6 +3,8 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { requireUser, toActor } from "@/lib/auth/guards";
 import { canEditVendor, isAdmin, vendorScope } from "@/lib/auth/policy";
+import { ANSWER_FIELDS, fingerprint, shownAnswer } from "@/lib/edits";
+import { SavedNotice } from "@/components/saved-notice";
 import {
   Alert,
   Card,
@@ -26,8 +28,10 @@ const OUTCOME_STYLES: Record<string, string> = {
 
 export default async function ReviewCyclePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ cycleId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { cycleId } = await params;
   const user = await requireUser();
@@ -93,6 +97,8 @@ export default async function ReviewCyclePage({
           </>
         }
       />
+
+      <SavedNotice searchParams={await searchParams} accounts={items} />
 
       {cycle.status === "CLOSED" ? (
         <div className="mb-4">
@@ -168,6 +174,7 @@ export default async function ReviewCyclePage({
           {items.map((item) => {
             const editable =
               cycle.status === "OPEN" && canEditVendor(actor, item.accessRecord.vendorId);
+            const seen = fingerprint(shownAnswer(item.outcome, item.notes, item.accessRecord), ANSWER_FIELDS);
             return (
               <Card key={item.id}>
                 <div className="card-header">
@@ -212,6 +219,7 @@ export default async function ReviewCyclePage({
                       <StatefulValue
                         value={item.accessRecord.lastLogin}
                         state={item.accessRecord.lastLoginState}
+                        none="Never"
                       />
                     </div>
                     <div>
@@ -249,8 +257,9 @@ export default async function ReviewCyclePage({
                   ) : null}
 
                   {editable ? (
-                    <form action={recordReviewOutcome} className="grid gap-3 md:grid-cols-4">
+                    <form key={seen} action={recordReviewOutcome} className="grid gap-3 md:grid-cols-4">
                       <input type="hidden" name="itemId" value={item.id} />
+                      <input type="hidden" name="seen" value={seen} />
                       <div>
                         <label className="label">Outcome</label>
                         <select name="outcome" defaultValue={item.outcome ?? "KEEP"} className="input">
@@ -269,9 +278,10 @@ export default async function ReviewCyclePage({
                         </button>
                       </div>
                       <p className="md:col-span-4 text-[11px] text-slate-500">
-                        Choosing &ldquo;Remove&rdquo; sets the account to Removed in the register.
-                        &ldquo;Downgrade&rdquo; records the decision — apply the new permission on
-                        the account itself once the vendor has actioned it.
+                        Choosing &ldquo;Remove&rdquo; sets the account to Removed in the register. Changing it
+                        afterwards puts the account back, unless a leaver case or another review still says it
+                        is gone. &ldquo;Downgrade&rdquo; records the decision — apply the new permission on the
+                        account itself once the vendor has actioned it.
                       </p>
                     </form>
                   ) : null}

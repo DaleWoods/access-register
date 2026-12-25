@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { EmployeeStatus, PersonType } from "@prisma/client";
+import type { EmployeeStatus, Person, PersonType } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { requireWriter } from "@/lib/auth/guards";
 import {
@@ -13,22 +13,10 @@ import {
   recordEvent,
   type AuditContext,
 } from "@/lib/audit";
+import { isOutOfDate, PERSON_FIELDS } from "@/lib/edits";
 import { refreshFlagsForRecords } from "@/lib/flags";
+import { addMissingAccounts } from "@/lib/leaver";
 import { normaliseEmail } from "@/lib/matching";
-
-const PERSON_FIELDS = [
-  "fullName",
-  "primaryEmail",
-  "alternateEmails",
-  "personType",
-  "employeeStatus",
-  "department",
-  "lineManager",
-  "hrReference",
-  "startDate",
-  "leaveDate",
-  "notes",
-];
 
 function contextFor(user: { id: string; fullName: string; email: string }): AuditContext {
   return { actor: actorFrom(user), source: "MANUAL", correlationId: newCorrelationId() };
@@ -85,29 +73,30 @@ export async function updatePerson(formData: FormData): Promise<void> {
   const context = contextFor(user);
   const id = String(formData.get("id") ?? "");
 
-  const before = await prisma.person.findUniqueOrThrow({ where: { id } });
   const fields = readPersonFields(formData);
   if (!fields.fullName) throw new Error("Enter a full name");
 
-  const after = await prisma.person.update({ where: { id }, data: fields });
-
-  await recordDiff({
-    entityType: "Person",
-    entityId: id,
-    context,
-    before: before as unknown as Record<string, unknown>,
-    after: after as unknown as Record<string, unknown>,
-    fields: PERSON_FIELDS,
+  const saved = await prisma.$transaction(async (tx) => {
+    // Written to first, unchanged, so that nothing else can change them meanwhile.
+    const before = await tx.person.update({ where: { id }, data: { id } });
+    // Once merged into somebody else, nothing on this record is looked at again.
+    if (before.mergedIntoId || isOutOfDate(formData.get("seen"), before, fields, PERSON_FIELDS)) return false;
+    await tx.person.update({ where: { id }, data: fields });
+    await recordDiff({
+      db: tx,
+      entityType: "Person",
+      entityId: id,
+      context,
+      before: before as unknown as Record<string, unknown>,
+      after: fields,
+      fields: PERSON_FIELDS,
+    });
+    return true;
   });
+  if (!saved) redirect(`/people/${id}?problem=changed`);
 
   // Employee status feeds the leaver-with-access flag on every account.
-  if (before.employeeStatus !== after.employeeStatus) {
-    const records = await prisma.accessRecord.findMany({
-      where: { personId: id },
-      select: { id: true },
-    });
-    await refreshFlagsForRecords(records.map((r) => r.id));
-  }
+  await refreshFlagsFor(id);
 
   revalidatePath(`/people/${id}`);
   revalidatePath("/people");
@@ -115,6 +104,26 @@ export async function updatePerson(formData: FormData): Promise<void> {
   // the form showing the values it was rendered with, so a saved change looks
   // like it was rejected — and saving again writes the stale value back.
   redirect(`/people/${id}?saved=1`);
+}
+
+async function refreshFlagsFor(personId: string): Promise<void> {
+  const records = await prisma.accessRecord.findMany({ where: { personId }, select: { id: true } });
+  await refreshFlagsForRecords(records.map((r) => r.id));
+}
+
+/**
+ * What each record knows about whether this person still works here, put
+ * together. Null if one says they have left and the other that they have not:
+ * guessing could take a leaver's accounts off the list of leavers with access.
+ */
+function combineEmployment(survivor: Person, merged: Person) {
+  const statuses = new Set([survivor, merged].map((p) => p.employeeStatus).filter((s) => s !== "UNKNOWN"));
+  if (statuses.size > 1) return null;
+  return {
+    employeeStatus: [...statuses][0] ?? ("UNKNOWN" as const),
+    leaveDate: survivor.leaveDate ?? merged.leaveDate,
+    hrReference: survivor.hrReference || merged.hrReference,
+  };
 }
 
 /**
@@ -132,19 +141,26 @@ export async function mergePeople(formData: FormData): Promise<void> {
     throw new Error("Choose two different people to merge");
   }
 
-  const [survivor, merged] = await Promise.all([
-    prisma.person.findUniqueOrThrow({ where: { id: survivorId } }),
-    prisma.person.findUniqueOrThrow({ where: { id: mergedId } }),
-  ]);
+  const agreed = await prisma.$transaction(async (tx) => {
+    // Written to first, unchanged. An import that is giving either of them
+    // accounts has done the same, so this waits for it, and then moves those too.
+    const both = { id: { in: [survivorId, mergedId] }, mergedIntoId: null };
+    const { count } = await tx.person.updateMany({ where: both, data: { mergedIntoId: null } });
+    if (count < 2) throw new Error("One of these people has already been merged into somebody else");
+    const [survivor, merged] = await Promise.all([
+      tx.person.findUniqueOrThrow({ where: { id: survivorId } }),
+      tx.person.findUniqueOrThrow({ where: { id: mergedId } }),
+    ]);
 
-  const movedRecords = await prisma.accessRecord.findMany({
-    where: { personId: mergedId },
-    select: { id: true },
-  });
+    const employment = combineEmployment(survivor, merged);
+    if (!employment) return false;
 
-  await prisma.$transaction(async (tx) => {
     // Every account the losing person held moves across.
-    for (const record of movedRecords) {
+    const records = await tx.accessRecord.findMany({
+      where: { personId: mergedId },
+      select: { id: true },
+    });
+    for (const record of records) {
       await tx.accessRecord.update({ where: { id: record.id }, data: { personId: survivorId } });
       await tx.auditEvent.create({
         data: {
@@ -169,10 +185,30 @@ export async function mergePeople(formData: FormData): Promise<void> {
     ]);
     emails.delete(survivor.primaryEmail ?? "");
 
-    await tx.person.update({
-      where: { id: survivorId },
-      data: { alternateEmails: [...emails].filter(Boolean) },
+    const combined = { ...employment, alternateEmails: [...emails].filter(Boolean) };
+    await tx.person.update({ where: { id: survivorId }, data: combined });
+    await recordDiff({
+      db: tx,
+      entityType: "Person",
+      entityId: survivorId,
+      context,
+      before: survivor as unknown as Record<string, unknown>,
+      after: combined,
+      fields: Object.keys(combined),
     });
+    // A leaver case has to stay with the accounts it is about, and one that is still
+    // open has to have all of the survivor's accounts on it.
+    const cases = await tx.leaverCase.findMany({ where: { personId: mergedId }, select: { id: true } });
+    await tx.leaverCase.updateMany({ where: { personId: mergedId }, data: { personId: survivorId } });
+    for (const { id } of cases) {
+      const moved = { field: "personId", oldValue: mergedId, newValue: survivorId };
+      await recordEvent({ db: tx, entityType: "LeaverCase", entityId: id, context, ...moved });
+    }
+    const open = await tx.leaverCase.findFirst({
+      where: { personId: survivorId, status: "OPEN" },
+      orderBy: [{ openedAt: "asc" }, { id: "asc" }],
+    });
+    if (open) await addMissingAccounts(tx, open, context);
 
     // The losing record is tombstoned, never deleted: its history must resolve.
     await tx.person.update({
@@ -193,60 +229,14 @@ export async function mergePeople(formData: FormData): Promise<void> {
       entityType: "Person",
       entityId: survivorId,
       context,
-      newValue: `absorbed ${merged.fullName}, moving ${movedRecords.length} account(s)`,
+      newValue: `absorbed ${merged.fullName}, moving ${records.length} account(s)`,
     });
+    return true;
   });
+  if (!agreed) redirect(`/people/${survivorId}?merge=disagree&with=${mergedId}`);
 
-  await refreshFlagsForRecords(movedRecords.map((r) => r.id));
+  await refreshFlagsFor(survivorId);
 
   revalidatePath("/people");
   redirect(`/people/${survivorId}`);
-}
-
-/**
- * Split an account back out of a person — the other half of "matching is never
- * perfect". The account becomes unmatched, or moves to a newly created person.
- */
-export async function splitAccountFromPerson(formData: FormData): Promise<void> {
-  const user = await requireWriter();
-  const context = contextFor(user);
-
-  const recordId = String(formData.get("recordId") ?? "");
-  const newName = String(formData.get("newPersonName") ?? "").trim();
-
-  const record = await prisma.accessRecord.findUniqueOrThrow({ where: { id: recordId } });
-  let personId: string | null = null;
-
-  if (newName) {
-    const person = await prisma.person.create({
-      data: {
-        fullName: newName,
-        primaryEmail: record.rawEmail || null,
-        personType: "EMPLOYEE",
-        employeeStatus: "UNKNOWN",
-      },
-    });
-    await recordCreate({
-      entityType: "Person",
-      entityId: person.id,
-      context,
-      summary: `split out from an existing person while correcting a match`,
-    });
-    personId = person.id;
-  }
-
-  await prisma.accessRecord.update({ where: { id: recordId }, data: { personId } });
-  await recordDiff({
-    entityType: "AccessRecord",
-    entityId: recordId,
-    context,
-    before: record as unknown as Record<string, unknown>,
-    after: { ...record, personId } as unknown as Record<string, unknown>,
-    fields: ["personId"],
-  });
-  await refreshFlagsForRecords([recordId]);
-
-  revalidatePath("/people");
-  revalidatePath(`/register/${recordId}`);
-  redirect(`/register/${recordId}`);
 }

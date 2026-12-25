@@ -3,34 +3,23 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth/guards";
 import { canWrite } from "@/lib/auth/policy";
 import { Card, EmptyState, PageHeader, formatDate } from "@/components/ui";
+import { peopleQuery } from "@/lib/list-queries";
+import { one, toQueryString, type SearchParams } from "@/lib/register-query";
 import { NewPersonForm } from "./new-person-form";
 
 export const dynamic = "force-dynamic";
 
-type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+type Props = { searchParams: Promise<SearchParams> };
 
 export default async function PeoplePage({ searchParams }: Props) {
   const params = await searchParams;
   const user = await requireUser();
 
-  const q = (Array.isArray(params.q) ? params.q[0] : params.q) ?? "";
-  const status = (Array.isArray(params.status) ? params.status[0] : params.status) ?? "";
+  const q = one(params, "q") ?? "";
+  const status = one(params, "status") ?? "";
 
   const people = await prisma.person.findMany({
-    where: {
-      mergedIntoId: null,
-      ...(status ? { employeeStatus: status as "ACTIVE" | "LEFT" | "UNKNOWN" } : {}),
-      ...(q
-        ? {
-            OR: [
-              { fullName: { contains: q, mode: "insensitive" as const } },
-              { primaryEmail: { contains: q, mode: "insensitive" as const } },
-              { department: { contains: q, mode: "insensitive" as const } },
-            ],
-          }
-        : {}),
-    },
-    orderBy: { fullName: "asc" },
+    ...peopleQuery(params),
     include: {
       _count: { select: { accessRecords: true } },
       accessRecords: {
@@ -46,7 +35,7 @@ export default async function PeoplePage({ searchParams }: Props) {
         title="People"
         subtitle="One record per real human. Open anyone to see their whole access footprint."
         actions={
-          <a className="btn-secondary" href="/api/export/people?format=csv">
+          <a className="btn-secondary" href={`/api/export/people?${toQueryString({ ...params, format: "csv" })}`}>
             Export CSV
           </a>
         }
@@ -78,7 +67,7 @@ export default async function PeoplePage({ searchParams }: Props) {
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2">
-          <Card title={`${people.length} people`} className="overflow-hidden">
+          <Card title={`${people.length} ${people.length === 1 ? "person" : "people"}`} className="overflow-hidden">
             {people.length === 0 ? (
               <EmptyState>No people match that search.</EmptyState>
             ) : (

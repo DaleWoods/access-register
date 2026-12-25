@@ -3,47 +3,30 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth/guards";
 import { Alert, Card, EmptyState, PageHeader } from "@/components/ui";
 import { HistoryTable } from "@/components/history-table";
+import { Pager } from "@/components/pager";
+import { auditQuery } from "@/lib/list-queries";
+import { one, toQueryString, type SearchParams } from "@/lib/register-query";
 
 export const dynamic = "force-dynamic";
 
-type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
-
-function one(params: Record<string, string | string[] | undefined>, key: string): string {
-  const value = params[key];
-  return (Array.isArray(value) ? value[0] : value) ?? "";
-}
+type Props = { searchParams: Promise<SearchParams> };
 
 /** The whole append-only trail, filterable. Visible to every role. */
 export default async function AuditPage({ searchParams }: Props) {
   const params = await searchParams;
   await requireUser();
 
-  const entityType = one(params, "entityType");
-  const source = one(params, "changeSource");
-  const q = one(params, "q");
+  const entityType = one(params, "entityType") ?? "";
+  const source = one(params, "changeSource") ?? "";
+  const q = one(params, "q") ?? "";
   const page = Math.max(1, Number.parseInt(one(params, "page") || "1", 10) || 1);
   const pageSize = 100;
 
-  const where = {
-    ...(entityType ? { entityType } : {}),
-    ...(source ? { changeSource: source as "MANUAL" | "IMPORT" | "LEAVER_PROCESS" | "REVIEW" | "SYSTEM" } : {}),
-    ...(q
-      ? {
-          OR: [
-            { changedByLabel: { contains: q, mode: "insensitive" as const } },
-            { field: { contains: q, mode: "insensitive" as const } },
-            { oldValue: { contains: q, mode: "insensitive" as const } },
-            { newValue: { contains: q, mode: "insensitive" as const } },
-            { entityId: { contains: q, mode: "insensitive" as const } },
-          ],
-        }
-      : {}),
-  };
-
+  const { where, orderBy } = auditQuery(params);
   const [events, total] = await Promise.all([
     prisma.auditEvent.findMany({
       where,
-      orderBy: { changedAt: "desc" },
+      orderBy,
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),
@@ -58,11 +41,7 @@ export default async function AuditPage({ searchParams }: Props) {
         title="Audit trail"
         subtitle={`${total.toLocaleString()} recorded changes. Append-only — nothing here can be edited or deleted.`}
         actions={
-          <a className="btn-secondary" href={`/api/export/audit?format=csv&${new URLSearchParams(
-            Object.entries(params).flatMap(([k, v]) =>
-              v ? [[k, Array.isArray(v) ? v[0] : v] as [string, string]] : [],
-            ),
-          ).toString()}`}>
+          <a className="btn-secondary" href={`/api/export/audit?${toQueryString({ ...params, format: "csv" })}`}>
             Export CSV
           </a>
         }
@@ -128,31 +107,11 @@ export default async function AuditPage({ searchParams }: Props) {
           <HistoryTable events={events} showEntity />
         )}
 
-        {pages > 1 ? (
-          <div className="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-sm">
-            <span className="text-slate-500">
-              Page {page} of {pages}
-            </span>
-            <div className="flex gap-2">
-              {page > 1 ? (
-                <Link
-                  className="btn-secondary btn-sm"
-                  href={`/audit?${new URLSearchParams({ q, entityType, changeSource: source, page: String(page - 1) })}`}
-                >
-                  Previous
-                </Link>
-              ) : null}
-              {page < pages ? (
-                <Link
-                  className="btn-secondary btn-sm"
-                  href={`/audit?${new URLSearchParams({ q, entityType, changeSource: source, page: String(page + 1) })}`}
-                >
-                  Next
-                </Link>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
+        <Pager
+          page={page}
+          pages={pages}
+          href={(n) => `/audit?${new URLSearchParams({ q, entityType, changeSource: source, page: String(n) })}`}
+        />
       </Card>
     </>
   );

@@ -59,7 +59,7 @@ const STATUS_STYLES: Record<AccountStatus, string> = {
   REMOVED: "bg-slate-200 text-slate-600",
 };
 
-const STATUS_LABELS: Record<AccountStatus, string> = {
+export const STATUS_LABELS: Record<AccountStatus, string> = {
   ACTIVE: "Active",
   DISABLED: "Disabled",
   REMOVED: "Removed",
@@ -80,6 +80,7 @@ const FLAG_STYLES: Partial<Record<FlagKey, string>> = {
   no_justification: "bg-sky-100 text-sky-800",
   never_reviewed: "bg-sky-100 text-sky-800",
   review_overdue: "bg-amber-100 text-amber-800",
+  removed_still_listed: "bg-red-100 text-red-800",
 };
 
 export function FlagBadge({ flag }: { flag: string }) {
@@ -122,18 +123,23 @@ export function formatDateTime(value: Date | string | null | undefined): string 
 /**
  * Renders a field that may be genuinely absent.
  *
- * Three outcomes, and the difference is the point:
+ * Four outcomes, and the difference is the point:
  *   value        -> the data
+ *   none         -> the vendor told us there isn't one: never signed in, does
+ *                   not expire
  *   N/A          -> the vendor does not expose this; it will never exist
  *   Not captured -> outstanding work
  */
 export function StatefulValue({
   value,
   state,
+  none,
   format = "date",
 }: {
   value: Date | string | null;
   state: FieldState;
+  /** What it means when the vendor says there is no such date. */
+  none: string;
   format?: "date" | "datetime";
 }) {
   if (state === "NOT_EXPOSED") {
@@ -146,6 +152,7 @@ export function StatefulValue({
   if (value) {
     return <span>{format === "date" ? formatDate(value) : formatDateTime(value)}</span>;
   }
+  if (state === "CAPTURED") return <span className="text-slate-600">{none}</span>;
   return (
     <span className="blank-cell" title="Not yet captured — outstanding work">
       Not captured

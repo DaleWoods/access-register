@@ -3,15 +3,26 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { requireUser, toActor } from "@/lib/auth/guards";
 import { canEditVendor, canViewVendor, isAdmin } from "@/lib/auth/policy";
-import { Card, EmptyState, PageHeader, Stat, formatDateTime } from "@/components/ui";
+import { Card, EmptyState, PageHeader, STATUS_LABELS, Stat, formatDateTime } from "@/components/ui";
 import { HistoryTable } from "@/components/history-table";
+import { SavedNotice } from "@/components/saved-notice";
+import { CANONICAL_BY_KEY } from "@/lib/canonical-fields";
+import { readChoices } from "@/lib/import/choices";
+import { orderName, type ColumnChoice } from "@/lib/import/columns";
 import { VendorForm } from "../vendor-form";
 import { archiveInstance, archiveVendor, createInstance, deleteColumnMapping } from "@/app/actions/vendors";
 
 export const dynamic = "force-dynamic";
 
-export default async function VendorPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function VendorPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { id } = await params;
+  const query = await searchParams;
   const user = await requireUser();
 
   const vendor = await prisma.vendor.findUnique({
@@ -75,6 +86,8 @@ export default async function VendorPage({ params }: { params: Promise<{ id: str
           </>
         }
       />
+
+      <SavedNotice searchParams={query} />
 
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Active" value={countFor("ACTIVE")} href={`/register?vendorId=${id}&accountStatus=ACTIVE`} />
@@ -149,7 +162,8 @@ export default async function VendorPage({ params }: { params: Promise<{ id: str
             <div className="card-body space-y-3">
               <p className="text-sm text-slate-600">
                 A mapping records how this vendor&apos;s export columns line up with the register&apos;s
-                fields, so a routine import needs no re-mapping.
+                fields, and how their dates and status words are to be read, so a routine import
+                needs no re-mapping.
               </p>
               {vendor.columnMappings.length === 0 ? (
                 <p className="text-sm text-slate-500">
@@ -175,17 +189,10 @@ export default async function VendorPage({ params }: { params: Promise<{ id: str
                           </form>
                         ) : null}
                       </div>
-                      <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs">
-                        {Object.entries(mapping.mapping as Record<string, string>).map(
-                          ([source, canonical]) => (
-                            <div key={source} className="flex gap-1">
-                              <dt className="font-mono text-slate-500">{source}</dt>
-                              <dd className="text-slate-400">→</dd>
-                              <dd className="font-medium">{canonical}</dd>
-                            </div>
-                          ),
-                        )}
-                      </dl>
+                      <SavedMapping
+                        mapping={mapping.mapping as Record<string, string>}
+                        choices={readChoices(mapping.options)}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -210,4 +217,49 @@ export default async function VendorPage({ params }: { params: Promise<{ id: str
       </p>
     </>
   );
+}
+
+function SavedMapping({
+  mapping,
+  choices,
+}: {
+  mapping: Record<string, string>;
+  choices: Record<string, ColumnChoice>;
+}) {
+  const used = Object.entries(mapping).filter(([, field]) => field);
+  const ignored = Object.keys(mapping).filter((source) => !mapping[source]);
+  return (
+    <>
+      <dl className="mt-2 space-y-1 text-xs">
+        {used.map(([source, field]) => (
+          <div key={source}>
+            <div className="flex flex-wrap gap-1">
+              <dt className="font-mono text-slate-500">{source}</dt>
+              <dd className="text-slate-400">→</dd>
+              <dd className="font-medium">{CANONICAL_BY_KEY.get(field)?.label ?? field}</dd>
+            </div>
+            {choices[source]?.field === field ? (
+              <dd className="pl-3 text-[11px] text-slate-500">{describeChoice(choices[source])}</dd>
+            ) : null}
+          </div>
+        ))}
+      </dl>
+      {ignored.length ? (
+        <p className="mt-2 text-[11px] text-slate-500">Ignored: {ignored.join(", ")}</p>
+      ) : null}
+    </>
+  );
+}
+
+/** What was decided about reading a column, so it can be checked without running an import. */
+function describeChoice(choice: ColumnChoice): string {
+  const statuses = Object.entries(choice.statuses ?? {});
+  return [
+    choice.dateOrder ? `written ${orderName(choice.dateOrder)}` : "",
+    choice.emptyMeans === "never" ? "empty means never signed in" : "",
+    choice.emptyMeans === "unknown" ? "empty means not captured" : "",
+    statuses.map(([word, status]) => `${word || "empty"} is ${STATUS_LABELS[status]}`).join(", "),
+  ]
+    .filter(Boolean)
+    .join("; ");
 }

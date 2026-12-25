@@ -48,7 +48,18 @@ const STATE_FILTERS = [
   ["passwordExpiryState", "passwordExpiryState"],
 ] as const;
 
-function one(params: SearchParams, key: string): string | undefined {
+/** The filters in an address as a screen is given them, where one that is there twice is a list. */
+export function paramsFrom(url: string): SearchParams {
+  const search = new URL(url).searchParams;
+  return Object.fromEntries(
+    [...new Set(search.keys())].map((key) => {
+      const all = search.getAll(key);
+      return [key, all.length > 1 ? all : all[0]];
+    }),
+  );
+}
+
+export function one(params: SearchParams, key: string): string | undefined {
   const value = params[key];
   const found = Array.isArray(value) ? value[0] : value;
   return found && found.length ? found : undefined;
@@ -174,7 +185,9 @@ export function buildRegisterQuery(
 
   const sort = (one(params, "sort") ?? "vendor") as SortKey;
   const dir = one(params, "dir") === "desc" ? "desc" : "asc";
-  const orderBy = buildOrderBy(sort, dir);
+  // Rows that sort the same can come back in a different order for each page, so
+  // without something unique at the end some would be on two pages and some on none.
+  const orderBy = [...buildOrderBy(sort, dir), { id: "asc" as const }];
 
   const page = Math.max(1, Number.parseInt(one(params, "page") ?? "1", 10) || 1);
   const pageSize = Math.min(

@@ -1,13 +1,15 @@
-import type { AccessRecord, FieldState, VendorInstance } from "@prisma/client";
-import { Card, formatDate } from "@/components/ui";
+import type { AccessRecord, VendorInstance } from "@prisma/client";
+import { DateField } from "@/components/date-field";
+import { Card } from "@/components/ui";
+import { ACCOUNT_FIELDS, fingerprint } from "@/lib/edits";
 import { confirmRecord, markRecordRemoved, updateRecord } from "@/app/actions/records";
 
 /**
  * Edit form for one register row.
  *
- * Each date field has a companion state control so an operator can say
- * "this vendor does not expose this" explicitly, rather than leaving a blank
- * that reads as unfinished work.
+ * Each date has a companion control so an operator can say "this vendor does not
+ * expose this" explicitly, rather than leaving a blank that reads as unfinished
+ * work. Who the account belongs to is not here: it has a panel of its own.
  */
 
 export function RecordForm({
@@ -19,6 +21,7 @@ export function RecordForm({
   instances: VendorInstance[];
   editable: boolean;
 }) {
+  const seen = fingerprint(record, ACCOUNT_FIELDS);
   return (
     <Card
       title="Account details"
@@ -27,6 +30,7 @@ export function RecordForm({
           <div className="flex gap-2">
             <form action={confirmRecord}>
               <input type="hidden" name="id" value={record.id} />
+              <input type="hidden" name="seen" value={seen} />
               <button className="btn-secondary btn-sm" type="submit">
                 Confirm as correct
               </button>
@@ -43,9 +47,9 @@ export function RecordForm({
         ) : null
       }
     >
-      <form action={updateRecord} className="card-body grid gap-4 md:grid-cols-2">
+      <form key={seen} action={updateRecord} className="card-body grid gap-4 md:grid-cols-2">
         <input type="hidden" name="id" value={record.id} />
-        <input type="hidden" name="personId" value={record.personId ?? ""} />
+        <input type="hidden" name="seen" value={seen} />
 
         <Text label="Username" name="rawUsername" defaultValue={record.rawUsername} disabled={!editable} />
         <Text label="Email" name="rawEmail" type="email" defaultValue={record.rawEmail} disabled={!editable} />
@@ -93,32 +97,35 @@ export function RecordForm({
           <input type="hidden" name="instanceId" value={record.instanceId ?? ""} />
         )}
 
-        <StatefulDate
+        <DateField
           label="Last login"
           name="lastLogin"
           value={record.lastLogin}
           state={record.lastLoginState}
+          none="Never signed in"
           disabled={!editable}
         />
-        <StatefulDate
+        <DateField
           label="Account created"
           name="accountCreated"
           value={record.accountCreated}
           state={record.accountCreatedState}
           disabled={!editable}
         />
-        <StatefulDate
+        <DateField
           label="Account expiry"
           name="accountExpiry"
           value={record.accountExpiry}
           state={record.accountExpiryState}
+          none="Does not expire"
           disabled={!editable}
         />
-        <StatefulDate
+        <DateField
           label="Password expiry"
           name="passwordExpiry"
           value={record.passwordExpiry}
           state={record.passwordExpiryState}
+          none="Does not expire"
           disabled={!editable}
         />
 
@@ -168,46 +175,6 @@ function Text({
       <label className="label">{label}</label>
       <input name={name} type={type} defaultValue={defaultValue} className="input" disabled={disabled} />
       {hint ? <p className="mt-1 text-[11px] text-slate-400">{hint}</p> : null}
-    </div>
-  );
-}
-
-function StatefulDate({
-  label,
-  name,
-  value,
-  state,
-  disabled,
-}: {
-  label: string;
-  name: string;
-  value: Date | null;
-  state: FieldState;
-  disabled: boolean;
-}) {
-  return (
-    <div>
-      <label className="label">{label}</label>
-      <div className="flex gap-2">
-        <input
-          type="date"
-          name={name}
-          defaultValue={formatDate(value)}
-          className="input"
-          disabled={disabled || state === "NOT_EXPOSED"}
-        />
-        <select
-          name={`${name}State`}
-          defaultValue={state}
-          className="input w-44"
-          disabled={disabled}
-          title="Blank means not yet captured. N/A means this vendor will never provide it."
-        >
-          <option value="BLANK">Blank</option>
-          <option value="CAPTURED">Captured</option>
-          <option value="NOT_EXPOSED">N/A – not exposed</option>
-        </select>
-      </div>
     </div>
   );
 }

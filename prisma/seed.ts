@@ -199,7 +199,11 @@ async function main() {
         "Last Login": "lastLogin",
         "Password Expires": "passwordExpiry",
       },
-      options: { lastLogin: { dateFormat: "DMY" }, accountCreated: { dateFormat: "DMY" } },
+      options: {
+        "Created On": { field: "accountCreated", dateOrder: "DMY" },
+        "Last Login": { field: "lastLogin", dateOrder: "DMY" },
+        "Password Expires": { field: "passwordExpiry", dateOrder: "DMY" },
+      },
     },
   });
 
@@ -218,7 +222,6 @@ async function main() {
         active: "accountStatus",
         last_login: "lastLogin",
       },
-      options: { last_login: { dateFormat: "ISO" } },
     },
   });
 

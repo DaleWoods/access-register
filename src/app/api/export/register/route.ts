@@ -2,10 +2,16 @@ import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { currentUser, toActor } from "@/lib/auth/guards";
 import { vendorScope } from "@/lib/auth/policy";
-import { buildRegisterQuery } from "@/lib/register-query";
-import { exportFilename, exportResponse, toCsv, toXlsx, type ExportColumn } from "@/lib/export";
-import { formatDate, formatDateTime } from "@/components/ui";
-import type { FieldState } from "@prisma/client";
+import { buildRegisterQuery, paramsFrom } from "@/lib/register-query";
+import {
+  exportFilename,
+  exportResponse,
+  statefulText,
+  toCsv,
+  toXlsx,
+  type ExportColumn,
+} from "@/lib/export";
+import { formatDateTime } from "@/components/ui";
 
 /**
  * Export the register exactly as filtered and sorted on screen.
@@ -42,13 +48,6 @@ async function loadRows(
   });
 }
 
-/** Renders the three-way field state as text an auditor can read in Excel. */
-function statefulText(value: Date | null, state: FieldState): string {
-  if (state === "NOT_EXPOSED") return "N/A - not exposed";
-  if (!value) return "";
-  return formatDate(value);
-}
-
 const COLUMNS: ExportColumn<Row>[] = [
   { header: "Vendor", value: (r) => r.vendor.name },
   { header: "Vendor category", value: (r) => r.vendor.category },
@@ -66,9 +65,9 @@ const COLUMNS: ExportColumn<Row>[] = [
   { header: "Permission level", value: (r) => r.permissionLevel },
   { header: "Account status", value: (r) => r.accountStatus },
   { header: "Account created", value: (r) => statefulText(r.accountCreated, r.accountCreatedState) },
-  { header: "Account expiry", value: (r) => statefulText(r.accountExpiry, r.accountExpiryState) },
-  { header: "Password expiry", value: (r) => statefulText(r.passwordExpiry, r.passwordExpiryState) },
-  { header: "Last login", value: (r) => statefulText(r.lastLogin, r.lastLoginState) },
+  { header: "Account expiry", value: (r) => statefulText(r.accountExpiry, r.accountExpiryState, "Does not expire") },
+  { header: "Password expiry", value: (r) => statefulText(r.passwordExpiry, r.passwordExpiryState, "Does not expire") },
+  { header: "Last login", value: (r) => statefulText(r.lastLogin, r.lastLoginState, "Never") },
   { header: "Justification", value: (r) => r.justification },
   { header: "Source", value: (r) => r.source },
   { header: "First seen", value: (r) => formatDateTime(r.firstSeen) },
@@ -82,13 +81,7 @@ export async function GET(request: NextRequest) {
   const user = await currentUser();
   if (!user) return new Response("Not signed in", { status: 401 });
 
-  const url = new URL(request.url);
-  const params: Record<string, string | string[]> = {};
-  for (const key of new Set(url.searchParams.keys())) {
-    const all = url.searchParams.getAll(key);
-    params[key] = all.length > 1 ? all : all[0];
-  }
-
+  const params = paramsFrom(request.url);
   const format = params.format === "xlsx" ? "xlsx" : "csv";
   const rows = await loadRows(params, vendorScope(toActor(user)));
   const filename = exportFilename("access-register", format);

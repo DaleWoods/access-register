@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { currentUser } from "@/lib/auth/guards";
 import { exportFilename, exportResponse, toCsv, toXlsx, type ExportColumn } from "@/lib/export";
 import { formatDateTime } from "@/components/ui";
+import { auditQuery } from "@/lib/list-queries";
+import { paramsFrom } from "@/lib/register-query";
 
 /** The append-only trail, as a file, for audit sign-off. */
 
@@ -36,19 +38,11 @@ export async function GET(request: NextRequest) {
   const user = await currentUser();
   if (!user) return new Response("Not signed in", { status: 401 });
 
-  const url = new URL(request.url);
-  const format = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
-  const entityType = url.searchParams.get("entityType") ?? "";
-  const changeSource = url.searchParams.get("changeSource") ?? "";
+  const params = paramsFrom(request.url);
+  const format = params.format === "xlsx" ? "xlsx" : "csv";
 
   const rows = await prisma.auditEvent.findMany({
-    where: {
-      ...(entityType ? { entityType } : {}),
-      ...(changeSource
-        ? { changeSource: changeSource as "MANUAL" | "IMPORT" | "LEAVER_PROCESS" | "REVIEW" | "SYSTEM" }
-        : {}),
-    },
-    orderBy: { changedAt: "desc" },
+    ...auditQuery(params),
     take: 100_000,
   });
 

@@ -48,7 +48,43 @@ They are what the acceptance criteria in the requirements rest on:
   does not expose it the flag is `unverifiable`.
 - Imports never remove an account or attach it to a person without an explicit
   human decision. Fuzzy name matches are suggestions only.
-- Import commits are transactional and idempotent.
+- Import commits are transactional and idempotent. They write what was previewed
+  or nothing at all: if you change what a staged row holds or how a file is read,
+  bump `IMPORT_READER` so previews made before the change are refused.
+- An import never guesses what a file means. A date order or a status word that
+  the file cannot settle is asked about, an empty status included, and the server
+  refuses to stage until it is answered. An empty last login or expiry is "not
+  captured" unless somebody has said this vendor means there is none. Teach
+  `status.ts` or `dates.ts` a new word only if it can mean one thing. An unknown
+  status is never Active.
+- A cell that says nothing never erases a recorded last login, email address or
+  justification. One bad export must not make a whole vendor look dormant.
+- An account marked `REMOVED` never comes back as live without somebody saying so
+  in the preview. If it is kept as removed while the vendor still lists it, it
+  stays flagged `removed_still_listed`.
+- An account somebody unlinked from a person is not linked back to them by an
+  import, even on an exact address, unless somebody says so in the preview.
+- One address is only ever one person. What an import knows about any account with
+  an address counts for every account with it, so no bulk button gives one address
+  to two people, or makes two for it (`lib/import/whose.ts`). A row that says to
+  check whose it is (`personUnclear`) is out of reach of all of them.
+- Saving an edit form writes every box on it. Each one sends back `seen`, a
+  fingerprint of what it was drawn from, and its action refuses if that has changed
+  (`lib/edits.ts`). It is the form's `key` as well, because a button beside the form
+  changes the record without a new page, and the boxes would keep what they said
+  before. A new edit form needs all three, and a new box on one needs adding to its
+  list of fields there. Answers in a review or a leaver case are the same. Without
+  that, a page left open brings removed accounts back.
+- An answer that removed an account puts it back when it is changed, but only once
+  no other answer says that it is gone (`lib/removal.ts`).
+- A paged list ends its sort with `id`, or rows that sort the same can appear twice
+  or not at all. A list and its export share one query (`register-query.ts`,
+  `list-queries.ts`), so that a download is what was on screen.
+- A new server action needs a line in `tests/permissions.test.ts`, which sends every
+  one of them as somebody who may not use it.
+- The live server has 512 MB, and running out takes the whole site down. Write
+  long lists with `inParts` from `lib/db.ts`, page anything that can grow (there
+  is a `Pager` in `components/`), and measure before raising `MAX_ROWS`.
 - A password reset — from the Admin screen or via `BOOTSTRAP_ADMIN_FORCE_RESET`
   — always clears `failedLoginAttempts`/`lockedUntil` in the same write. A
   reset that left an old lockout standing would refuse the new password too.

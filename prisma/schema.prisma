@@ -95,6 +95,13 @@ enum StagedRowDiff {
   INVALID
 }
 
+enum StagedStatusQuestion {
+  /// Marked Removed here, but the file still lists it as live.
+  STILL_LISTED
+  /// Live here, but the file's status says it is gone.
+  REMOVED_IN_FILE
+}
+
 enum ReviewCycleType {
   QUARTERLY
   ANNUAL
@@ -298,6 +305,10 @@ model AccessRecord {
   lastConfirmed    DateTime?
   lastReviewedAt   DateTime?
 
+  /// Set when an import was told to keep this account as Removed although the
+  /// vendor's file still listed it. Cleared once the vendor stops listing it.
+  stillListedAt    DateTime?
+
   /// Derived by the rule engine: dormant, unverifiable, unmatched,
   /// leaver_with_access, expiring_soon, no_justification, never_reviewed.
   flags       String[] @default([])
@@ -330,9 +341,11 @@ model ColumnMapping {
   id        String   @id @default(uuid())
   vendorId  String
   name      String   @default("Default")
-  /// { "<source column header>": "<canonical field key>" }
+  /// { "<source column header>": "<canonical field key>" }. An ignored column
+  /// is kept as "", so it is not guessed at again next time.
   mapping   Json
-  /// Per-field parsing hints, e.g. { "lastLogin": { "dateFormat": "DD/MM/YYYY" } }
+  /// How a person said each column should be read, by source header: status
+  /// words, day/month order, what an empty last login means. See ColumnChoices.
   options   Json     @default("{}")
   isDefault Boolean  @default(true)
   createdAt DateTime @default(now())
@@ -354,7 +367,7 @@ model ImportBatch {
   status         ImportBatchStatus @default(STAGED)
   sourceFilename String            @default("pasted-data")
   rowCount       Int               @default(0)
-  /// { new, changed, unchanged, invalid, disappeared, removedConfirmed, personsCreated, personsLinked }
+  /// Counts, warnings and how the file was read. See StageSummary.
   summary        Json              @default("{}")
   /// SHA-256 of the normalised staged payload. Lets us spot a byte-identical re-import.
   payloadHash    String?
@@ -379,7 +392,8 @@ model StagedRow {
   id        String        @id @default(uuid())
   batchId   String
   rowNumber Int
-  /// Original source row as parsed, header -> value.
+  /// Original source row as parsed, header -> value. A list of them where
+  /// several rows described the same account.
   raw       Json
   /// Normalised canonical fields.
   canonical Json
@@ -389,22 +403,31 @@ model StagedRow {
   errors    String[]      @default([])
 
   matchedRecordId String?
-  /// Person resolved by exact email match; linked automatically on commit.
+  /// Who the account was already linked to when this was staged. An import never
+  /// changes that link unless decidedPersonId says so.
+  currentPersonId String?
+  /// Who the email address belongs to, when that is not currentPersonId.
   matchedPersonId String?
   /// Person suggested by fuzzy name match. Never applied without confirmation.
   suggestedPersonId String?
   suggestedPersonScore Float?
-  /// Operator decision for this row's person: null = leave unmatched.
+  /// The person the commit will link: null = leave the link as it is.
   decidedPersonId String?
   createPerson    Boolean @default(false)
   /// Operator can skip a row entirely.
   skip            Boolean @default(false)
+  /// Set when the file and the register disagree about whether the account
+  /// exists. A person answers; the import never does.
+  statusQuestion  StagedStatusQuestion?
+  /// true = take the file's status, false = keep the register's, null = not answered.
+  applyStatus     Boolean?
 
   batch         ImportBatch   @relation(fields: [batchId], references: [id], onDelete: Cascade)
   matchedRecord AccessRecord? @relation(fields: [matchedRecordId], references: [id])
 
   @@unique([batchId, rowNumber])
   @@index([batchId, diff])
+  @@index([batchId, statusQuestion])
 }
 
 /// An account in the register that was absent from this import.

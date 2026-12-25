@@ -2,9 +2,11 @@ import { defineConfig } from "vitest/config";
 import path from "node:path";
 
 export default defineConfig({
+  // As Next.js compiles it, so a component can be rendered in a test.
+  esbuild: { jsx: "automatic" },
   test: {
     environment: "node",
-    include: ["tests/**/*.test.ts"],
+    include: ["tests/**/*.test.{ts,tsx}"],
     // Tests truncate every table, so they must never point at the dev database.
     // Create it once with:
     //   createdb access_register_test && \

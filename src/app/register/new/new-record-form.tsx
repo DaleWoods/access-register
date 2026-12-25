@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { DateField } from "@/components/date-field";
 import { Card } from "@/components/ui";
 
 type Vendor = {
@@ -107,25 +108,28 @@ export function NewRecordForm({
           key={`${vendorId}-lastLogin`}
           label="Last login"
           name="lastLogin"
-          defaultState={stateFor(vendor?.exposesLastLogin ?? true)}
+          none="Never signed in"
+          state={stateFor(vendor?.exposesLastLogin ?? true)}
         />
         <DateField
           key={`${vendorId}-accountCreated`}
           label="Account created"
           name="accountCreated"
-          defaultState={stateFor(vendor?.exposesAccountCreated ?? false)}
+          state={stateFor(vendor?.exposesAccountCreated ?? false)}
         />
         <DateField
           key={`${vendorId}-accountExpiry`}
           label="Account expiry"
           name="accountExpiry"
-          defaultState={stateFor(vendor?.exposesAccountExpiry ?? false)}
+          none="Does not expire"
+          state={stateFor(vendor?.exposesAccountExpiry ?? false)}
         />
         <DateField
           key={`${vendorId}-passwordExpiry`}
           label="Password expiry"
           name="passwordExpiry"
-          defaultState={stateFor(vendor?.exposesPasswordExpiry ?? false)}
+          none="Does not expire"
+          state={stateFor(vendor?.exposesPasswordExpiry ?? false)}
         />
 
         <div className="md:col-span-2">
@@ -140,35 +144,5 @@ export function NewRecordForm({
         </div>
       </div>
     </Card>
-  );
-}
-
-function DateField({
-  label,
-  name,
-  defaultState,
-}: {
-  label: string;
-  name: string;
-  defaultState: string;
-}) {
-  const [state, setState] = useState(defaultState);
-  return (
-    <div>
-      <label className="label">{label}</label>
-      <div className="flex gap-2">
-        <input type="date" name={name} className="input" disabled={state === "NOT_EXPOSED"} />
-        <select
-          name={`${name}State`}
-          value={state}
-          onChange={(e) => setState(e.target.value)}
-          className="input w-44"
-        >
-          <option value="BLANK">Blank</option>
-          <option value="CAPTURED">Captured</option>
-          <option value="NOT_EXPOSED">N/A – not exposed</option>
-        </select>
-      </div>
-    </div>
   );
 }

@@ -51,7 +51,9 @@ export default async function PersonPage({
 
   // Following a merged person straight through to the survivor keeps old
   // links and bookmarks working.
-  if (person.mergedIntoId) redirect(`/people/${person.mergedIntoId}`);
+  if (person.mergedIntoId) {
+    redirect(`/people/${person.mergedIntoId}${query.problem ? "?problem=changed" : ""}`);
+  }
 
   const [accounts, history, otherPeople, openCase] = await Promise.all([
     prisma.accessRecord.findMany({
@@ -83,6 +85,7 @@ export default async function PersonPage({
     prisma.leaverCase.findFirst({ where: { personId: id, status: "OPEN" } }),
   ]);
 
+  const notMerged = query.merge === "disagree" ? otherPeople.find((other) => other.id === query.with) : null;
   const live = accounts.filter((a) => a.accountStatus !== "REMOVED");
   const removed = accounts.filter((a) => a.accountStatus === "REMOVED");
   const vendorCount = new Set(live.map((a) => a.vendorId)).size;
@@ -128,6 +131,19 @@ export default async function PersonPage({
       />
 
       <SavedNotice searchParams={query} />
+
+      {notMerged ? (
+        <div className="mb-4">
+          <Alert tone="error" title="Not merged">
+            One of these two records says that the person has left, and the other says that they still work
+            here. Open{" "}
+            <Link href={`/people/${notMerged.id}`} className="link">
+              {notMerged.fullName}
+            </Link>{" "}
+            and give both the same employee status, then merge them.
+          </Alert>
+        </div>
+      ) : null}
 
       {person.employeeStatus === "LEFT" && live.length > 0 ? (
         <div className="mb-4">
@@ -188,10 +204,10 @@ export default async function PersonPage({
                       <StatusBadge status={account.accountStatus} />
                     </td>
                     <td className="whitespace-nowrap">
-                      <StatefulValue value={account.lastLogin} state={account.lastLoginState} />
+                      <StatefulValue value={account.lastLogin} state={account.lastLoginState} none="Never" />
                     </td>
                     <td className="whitespace-nowrap">
-                      <StatefulValue value={account.accountExpiry} state={account.accountExpiryState} />
+                      <StatefulValue value={account.accountExpiry} state={account.accountExpiryState} none="Does not expire" />
                     </td>
                     <td className="whitespace-nowrap text-xs text-slate-600">
                       {formatDate(account.lastConfirmed) || <span className="blank-cell">Never</span>}

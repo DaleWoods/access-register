@@ -4,6 +4,7 @@ import { requireUser, toActor } from "@/lib/auth/guards";
 import { canWrite, vendorScope } from "@/lib/auth/policy";
 import { buildRegisterQuery, toQueryString, withParam } from "@/lib/register-query";
 import { Card, PageHeader } from "@/components/ui";
+import { Pager } from "@/components/pager";
 import { SavedNotice } from "@/components/saved-notice";
 import { RegisterFilters } from "./filters";
 import { SaveViewButton } from "./save-view";
@@ -109,25 +110,7 @@ export default async function RegisterPage({ searchParams }: Props) {
           canWrite={canWrite(user.role)}
         />
 
-        {pages > 1 ? (
-          <div className="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-sm">
-            <span className="text-slate-500">
-              Page {page} of {pages}
-            </span>
-            <div className="flex gap-2">
-              {page > 1 ? (
-                <Link className="btn-secondary btn-sm" href={`/register${withParam(params, "page", String(page - 1))}`}>
-                  Previous
-                </Link>
-              ) : null}
-              {page < pages ? (
-                <Link className="btn-secondary btn-sm" href={`/register${withParam(params, "page", String(page + 1))}`}>
-                  Next
-                </Link>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
+        <Pager page={page} pages={pages} href={(n) => `/register${withParam(params, "page", String(n))}`} />
       </Card>
     </>
   );

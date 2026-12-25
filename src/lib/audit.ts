@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ChangeSource } from "@prisma/client";
-import { prisma, type Tx } from "@/lib/db";
+import { inParts, prisma, type Tx } from "@/lib/db";
 
 /**
  * The audit backbone. Every create, update and status change anywhere in the
@@ -95,6 +95,42 @@ export async function recordChanges(
     })),
   });
   return changes.length;
+}
+
+export type AuditEntry = {
+  entityType: string;
+  entityId: string;
+  field?: string | null;
+  oldValue?: string | null;
+  newValue: string | null;
+};
+
+/**
+ * Every event from one large action, written together. An import of a few
+ * thousand accounts would otherwise spend its transaction on round trips.
+ */
+export async function recordMany(args: {
+  db?: Tx;
+  context: AuditContext;
+  entries: AuditEntry[];
+}): Promise<number> {
+  const { db = prisma, context, entries } = args;
+  await inParts(entries, (part) =>
+    db.auditEvent.createMany({
+      data: part.map((entry) => ({
+        entityType: entry.entityType,
+        entityId: entry.entityId,
+        field: entry.field ?? null,
+        oldValue: entry.oldValue ?? null,
+        newValue: entry.newValue,
+        changedById: context.actor.id,
+        changedByLabel: context.actor.label,
+        changeSource: context.source,
+        correlationId: context.correlationId ?? null,
+      })),
+    }),
+  );
+  return entries.length;
 }
 
 /** Convenience wrapper: diff, then write. Returns the changes it recorded. */

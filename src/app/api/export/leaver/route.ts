@@ -43,19 +43,19 @@ export async function GET(request: NextRequest) {
   }
 
   // The CSV carries a short header block so the file stands alone as evidence.
+  const { person } = report;
   const header = [
-    `Leaver report,${report.person.fullName}`,
-    `Email,${report.person.primaryEmail ?? ""}`,
-    `Department,${report.person.department ?? ""}`,
-    `Line manager,${report.person.lineManager ?? ""}`,
-    `Leave date,${report.person.leaveDate?.toISOString().slice(0, 10) ?? ""}`,
-    `Case opened,${formatDateTime(report.openedAt)}`,
-    `Case closed,${formatDateTime(report.closedAt) || "still open"}`,
-    `Opened by,${report.openedBy ?? ""}`,
-    `Accounts in scope,${report.lines.length}`,
-    `Outstanding,${report.outstanding}`,
-    "",
-  ].join("\r\n");
-
-  return exportResponse(header + toCsv(report.lines, COLUMNS), filename, "csv");
+    ["Leaver report", person.fullName],
+    ["Email", person.primaryEmail],
+    ["Department", person.department],
+    ["Line manager", person.lineManager],
+    ["Leave date", person.leaveDate?.toISOString().slice(0, 10) ?? ""],
+    ["Case opened", formatDateTime(report.openedAt)],
+    ["Case closed", formatDateTime(report.closedAt) || "still open"],
+    ["Opened by", report.openedBy],
+    ["Accounts in scope", report.lines.length],
+    ["Outstanding", report.outstanding],
+    [],
+  ];
+  return exportResponse(toCsv(report.lines, COLUMNS, header), filename, "csv");
 }

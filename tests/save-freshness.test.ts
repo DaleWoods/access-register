@@ -13,7 +13,8 @@ import { describe, expect, it } from "vitest";
  * database.
  */
 
-const ACTIONS_DIR = path.resolve(__dirname, "../src/app/actions");
+const SRC = path.resolve(__dirname, "../src");
+const ACTIONS_DIR = path.join(SRC, "app/actions");
 
 /**
  * Actions that legitimately return to the caller instead of redirecting,
@@ -57,6 +58,22 @@ describe("saving re-renders from the database, not from the submitted tree", () 
         "stale form values. End them with redirect(), or add the name to " +
         "ALLOWED_WITHOUT_REDIRECT with a reason.",
     ).toEqual([]);
+  });
+
+  it("draws a form again when what it was drawn from changes", () => {
+    // A button beside the form, such as Mark removed, brings the new fingerprint
+    // without a new page. Unless that is the form's key as well, its boxes go on
+    // saying Active beside it, and the next save makes the account Active again.
+    const pages = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".tsx"));
+    const forms = pages.flatMap((file) =>
+      [...readFileSync(path.join(SRC, file), "utf8").matchAll(/<form\b([^>]*)>(.*?)<\/form>/gs)].flatMap(([, tag, inside]) => {
+        const seen = / name="seen" value=\{([\w.]+)\}/.exec(inside)?.[1];
+        const boxes = inside.replace(/<input type="hidden"[^>]*>|<\/?button[^>]*>/g, "");
+        return seen && /<(input|select|textarea|[A-Z]\w+)/.test(boxes) ? [{ file, seen, key: / key=\{([\w.]+)\}/.exec(tag)?.[1] }] : [];
+      }),
+    );
+    expect(forms.length).toBeGreaterThanOrEqual(5);
+    expect(forms.filter(({ seen, key }) => key !== seen)).toEqual([]);
   });
 
   it("keeps the allow-list honest", () => {

@@ -11,7 +11,7 @@
  * and GUIDE_UPDATED are updated with it.
  */
 
-export const GUIDE_UPDATED = "2026-08-27";
+export const GUIDE_UPDATED = "2026-12-25";
 
 export type GuideCallout = {
   tone: "info" | "warn" | "tip";
@@ -45,7 +45,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     covers: [],
     paragraphs: [
       "The register is a single, auditable list of every account your people hold in third-party systems — payment portals, courier sites, dev tooling, analytics, brand partner sites. It answers one question at any moment: who has access to what, at what level, since when, when they last used it, and whether they should still have it.",
-      "The data is owned by people, not by machines. It arrives through per-vendor CSV exports and manual entry, not live sync. The app's job is to make that manual process fast, consistent, and evidenced — so that when an auditor asks how you know a leaver's access was removed, there is a dated, attributed answer.",
+      "The data is owned by people, not by machines. It arrives through per-vendor CSV or Excel exports and manual entry, not live sync. The app's job is to make that manual process fast, consistent, and evidenced — so that when an auditor asks how you know a leaver's access was removed, there is a dated, attributed answer.",
     ],
     callouts: [
       {
@@ -70,7 +70,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       },
       {
         term: "Vendor owner",
-        body: "View and edit accounts for the vendors assigned to them, run those vendors' imports, and complete their reviews. Other vendors are invisible on record-level screens. Whole-estate totals on the dashboard can be shown read-only, which an admin controls in settings.",
+        body: "View and edit accounts for the vendors assigned to them, run those vendors' imports, and complete their reviews. The Register, Vendors and Import screens hide every other vendor. People, Leavers and the Audit trail do not: they show accounts at every vendor, and a vendor owner can action any account in a leaver case. Whole-estate totals on the dashboard can be shown read-only, which an admin controls in settings.",
       },
       {
         term: "Auditor",
@@ -98,6 +98,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     paragraphs: [
       "The dashboard is the standing view of where the estate is uncomfortable. Every tile is a saved filter over the register rather than a separate calculation, so clicking one shows exactly the accounts behind the number — and you can export precisely that.",
       "Needs attention is the worklist: leavers with access, overdue reviews, expiring accounts, dormant accounts and anything not yet matched to a person, most urgent first. Leavers with access is the headline figure — how many people have left and still hold live access — because it is the number an auditor will ask about first. Where those people hold more than one account between them, the tile also names the account total, because the accounts are the work.",
+      "Red alerts above the tiles name the two things that should never be true: somebody has left and still has access, or an account marked Removed here is still in its vendor's latest export.",
       "Assurance is the half you would show someone else: how much of the estate has ever been reviewed, how current each vendor's data is, and which way the numbers are moving. Data freshness judges each vendor against its own review frequency, so a vendor reviewed quarterly is called overdue sooner than one reviewed annually.",
       "Open issues over time charts dormant, unmatched and overdue-review accounts across the last ninety days.",
     ],
@@ -123,8 +124,8 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       },
       {
         tone: "info",
-        title: "Vendor owners and the trend",
-        body: "Snapshots are counted across the whole estate, so the chart is only shown to people who can see the whole estate. A vendor owner restricted to their own vendors sees every other part of the dashboard, just not a trend covering vendors they have no access to.",
+        title: "What a vendor owner sees",
+        body: "Needs attention counts only the vendors they look after, so every number there opens a list they can work through. Assurance and the trend chart cover every vendor, if an admin has allowed that, as totals with no list behind them. If not, Assurance is limited to their own vendors as well, and the chart is left out, because it is only ever counted across the whole estate.",
       },
     ],
   },
@@ -145,6 +146,10 @@ export const GUIDE_SECTIONS: GuideSection[] = [
         body: "The data, captured from an import or entered by hand.",
       },
       {
+        term: "Never, or Does not expire",
+        body: "Also captured: the vendor says there is no such date. The account has never been signed in to, or has no end date. An account that has never been used counts as dormant.",
+      },
+      {
         term: "Not captured",
         body: "Shown in amber italics. The vendor does publish this field, but nobody has recorded it yet. This is outstanding work.",
       },
@@ -152,12 +157,21 @@ export const GUIDE_SECTIONS: GuideSection[] = [
         term: "N/A – not exposed",
         body: "Shown as a grey chip. This vendor will never publish this field, so no amount of work will fill it in. Both states are filterable separately.",
       },
+      {
+        term: "Changing a date",
+        body: "On an account's own page, each date has a second box saying what is known about it: Date given, Never (or Does not expire), Not captured, or N/A – not exposed. The two move together. Emptying a date sets it to Not captured, so clearing a wrong last login never marks somebody as having never signed in.",
+      },
     ],
     callouts: [
       {
         tone: "warn",
         title: "Why the distinction matters",
         body: "Conflating them is how a register quietly rots: a blank that means “nobody has looked” gets treated like a blank that means “this cannot be known”. It also decides whether an account can be called dormant at all.",
+      },
+      {
+        tone: "warn",
+        title: "If it says “Nothing was saved”",
+        body: "Something changed while you had the page open: an import was committed, or a colleague saved something. Saving sends every box on the page, so it would have put the old details back, and an account somebody had just marked Removed would have become Active again. The page now shows how things are. Check it, then make your change again. People, vendors, leaver checklists and reviews work the same way.",
       },
       {
         tone: "tip",
@@ -185,6 +199,11 @@ export const GUIDE_SECTIONS: GuideSection[] = [
         title: "Dormant versus unverifiable",
         body: "An account can only be called dormant if its last login is actually visible. Where a vendor does not publish last login, its accounts are unverifiable — an honest “we cannot tell” — and never dormant. Confirm the need for those directly with the account holder.",
       },
+      {
+        tone: "warn",
+        title: "Removed but still listed",
+        body: "The register says the account is gone and the vendor's latest export says it is not. Either nobody actually removed it, or the vendor is slow to drop it from the export: ask them. The flag clears by itself once an import no longer lists the account, or when you put the account back as live.",
+      },
     ],
   },
   {
@@ -194,7 +213,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     covers: ["/people"],
     paragraphs: [
       "A person is a real human; an account belongs to one. Opening a person shows every account they hold across every vendor, live and removed, with status, role, last login and flags. This is the most important screen in the app and the one the leaver process runs from.",
-      "Matching is never perfect, so you can merge a duplicate into a person, or split an account back out. A merged record is kept as a tombstone rather than deleted, so its history still resolves.",
+      "Matching is never perfect. A duplicate can be merged into the person it belongs with, and is kept as a tombstone rather than deleted, so its history still resolves. Its accounts, addresses and leaver cases move across, and so do an employee status, leave date or HR reference that the other record did not have. If one says the person has left and the other says they still work here, nothing is merged until you have corrected one of them. If an account is not theirs, open the account and press Unlink: it becomes unmatched, and an import will not link it back to them without being asked.",
     ],
     points: [
       {
@@ -210,50 +229,70 @@ export const GUIDE_SECTIONS: GuideSection[] = [
   {
     id: "import",
     title: "Import",
-    summary: "Upload a vendor export, map its columns once, review the diff, then commit.",
+    summary: "Upload a vendor export, settle what is unclear, review the diff, then commit.",
     covers: ["/import"],
     roles: ["Admin", "Vendor owner"],
     paragraphs: [
       "There is no live connection to any vendor. Data arrives because somebody exports it from the vendor's own admin screens and uploads that file here, one vendor at a time. This is the main way the register is kept current.",
       "Start either from the Import tab and pick the vendor, or from Vendors by pressing Upload data on the one you are working through — that lands here with the vendor already chosen. Either way it is deliberately a review step rather than a sync: nothing touches the register until you press Commit.",
+      "Auditors see every past import and can open it to read what was in the file, what was decided and what changed. They cannot load a file or answer for anybody.",
     ],
     steps: [
       {
         title: "1. Choose the vendor and the data",
-        body: "Pick the vendor, and the instance if that vendor has several portals. Coming from a vendor's Upload data button, both are already filled in. Upload a CSV exported from the vendor, or paste straight from a spreadsheet. Scoping to an instance matters: one portal's export must not mark another portal's accounts as disappeared.",
+        body: "Pick the vendor, and the instance if that vendor has several portals. Coming from a vendor's Upload data button, both are already filled in. Upload the export as CSV or Excel (.xlsx), or paste straight from a spreadsheet. Title lines above the headings are skipped. An older .xls file or a PDF is refused: save it as .xlsx or CSV first. A file can hold up to 5,000 rows. Do not split a longer one, because the accounts in one part would look missing from the other: ask the vendor for an export without closed accounts instead. Choosing the instance matters, because one portal's export must not mark another portal's accounts as gone.",
       },
       {
         title: "2. Confirm the column mapping",
-        body: "Line the export's columns up with the register's fields. The mapping is saved against the vendor, so next month's import is already mapped. Columns you do not need can be ignored.",
+        body: "Line the export's columns up with the register's fields, and ignore the ones you do not need. Headings the register recognises are filled in for you, so check them. The mapping is saved against the vendor and used exactly as you left it, so next month's file is already mapped. A column the vendor has added since is labelled new. Where a vendor splits something over several columns, such as first and last name, map each of them to the same field and they are put together.",
       },
       {
-        title: "3. Review the diff",
-        body: "Three buckets. New accounts not seen before. Changed accounts, showing the exact before and after for each field. Disappeared accounts — in the register but absent from this file. Rows that could not be read are listed separately with the reason.",
+        title: "3. Answer what the file leaves unclear",
+        body: "The screen asks rather than guesses: whether 05/08/2026 is 5 August or 8 May, and what a status such as “Lapsed”, or an empty one, means. You cannot go on until those are answered. An empty last login or expiry date is recorded as not captured, unless you say this vendor leaves it empty when somebody has never signed in, or when there is no expiry. Your answers are saved with the mapping, so next month you are only asked about something new, or about a date order that no longer fits the file.",
       },
       {
-        title: "4. Decide about people",
-        body: "Rows matched to a person by email are linked automatically. A close name match is offered as a suggestion with a similarity score for you to accept. Anything else stays unmatched and is flagged for follow-up. Bulk actions handle a first import into an empty register.",
+        title: "4. Review the diff",
+        body: "Accounts marked Removed that are still in the file come first, and each needs an answer before you can commit: put it back, or keep it as Removed and have it flagged until the vendor drops it. Next is Gone at the vendor: accounts missing from the file, or listed in it with a status you said means removed. Tick each one that really has gone. Then come new accounts, and changed accounts with the exact before and after for each field. An unchanged account is listed only if there is a question about whose it is, or something in its row was not used. Rows that could not be read come last, each with the reason.",
       },
       {
-        title: "5. Commit",
-        body: "Everything applies in a single transaction: it either all lands or none of it does. The batch and every field change are written to the audit trail.",
+        title: "5. Decide about people",
+        body: "An account nobody holds yet is linked automatically when its email address belongs to somebody in the register, and Clear undoes that. A similar name is only a suggestion, shown with a score, and so is whoever holds another account with the same address. You can also pick anyone from the list, or create a new person. If somebody has already said that an account is not a person's, the preview says so and leaves it to you. An account that already belongs to somebody stays with them, even if the file gives another person's address: the preview points that out and offers the move. Anything left unmatched is flagged for follow-up.",
+      },
+      {
+        title: "6. Commit",
+        body: "A line above the button says exactly what the import will do. Everything applies in a single transaction: it either all lands or none of it does. The batch and every field change are written to the audit trail. If the register has changed since the preview was made, nothing is applied and you are asked to load the file again.",
       },
     ],
     callouts: [
       {
         tone: "warn",
-        title: "Disappeared accounts are never removed automatically",
+        title: "Missing accounts are never removed automatically",
         body: "An account missing from an export usually means it was removed at source — but it can also mean a partial export. Each one needs an explicit tick before it is marked Removed.",
       },
       {
         tone: "tip",
         title: "Re-importing is safe",
-        body: "Importing the same unchanged export twice produces no changes the second time. If the preview says the file matches the register exactly, that is the system working, not a failure.",
+        body: "Importing the same unchanged export twice produces no changes the second time, even if its rows are in a different order. If the preview says the file matches the register exactly, that is the system working, not a failure.",
       },
       {
         tone: "info",
         title: "Nothing is guessed",
-        body: "The register will leave an account unmatched rather than assume whose it is. Unmatched accounts are invisible to the leaver process, so they are worth clearing.",
+        body: "The register will leave an account unmatched rather than assume whose it is. Unmatched accounts are invisible to the leaver process, so they are worth clearing. The bulk buttons follow the same rule: one accepts only names that match exactly one person exactly, and the other creates people only where nobody in the register is like them. Both leave out a row that says to check whose it is, so look at those one at a time. One address is only ever one person, so accounts that share one get one new person between them.",
+      },
+      {
+        tone: "info",
+        title: "An empty or unreadable cell never erases a login",
+        body: "A last login the register already holds stays when the file has nothing there, says “never”, or gives a date that cannot be read. An email address or justification also survives an empty cell. An empty role is different: the vendor is saying the account has none, so it is shown as a change.",
+      },
+      {
+        tone: "info",
+        title: "Several rows for one account",
+        body: "Many vendors write one row per role. Rows with the same username, or the same email address where there is no username, are combined, so every role is kept and the latest login wins. If those rows give different email addresses they may be different people, so none of them is read until you map a column that is unique to each account.",
+      },
+      {
+        tone: "warn",
+        title: "Check what the vendor's columns really record",
+        body: "Some vendors' “last seen” or “last active” counts any activity, not only signing in, which can hide a dormant account. Some keep locked or frozen in a column of its own, so an account can be listed as Active when nobody can sign in to it. Only one column can be mapped to Account status, so choose the one that decides whether the account works.",
       },
     ],
   },
@@ -265,14 +304,14 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     roles: ["Admin", "Vendor owner"],
     paragraphs: [
       "A vendor is a third-party system. Give each one an accountable owner: they get its accounts to review and can run its imports.",
-      "Use instances where one vendor has several portals or tenants — a separate payment portal per retail brand, for example. Imports and the disappeared check are scoped per instance.",
+      "Use instances where one vendor has several portals or tenants — a separate payment portal per retail brand, for example. Imports, and the check for accounts that have gone, are scoped per instance.",
       "The vendor list doubles as a record of which vendors are up to date. Each row shows when its data was last uploaded, and carries an Upload data button that takes you straight into the import with that vendor selected. Vendors captured by hand show “Entered by hand” instead, because there is no export to upload for them.",
       "Staleness is judged against that vendor's own review frequency rather than one fixed age: past the frequency it reads “refresh due” in amber, past twice it reads “overdue” in red. So a vendor reviewed quarterly is chased sooner than one reviewed annually, and the same figure appears on the dashboard's vendor coverage table.",
     ],
     points: [
       {
         term: "Fields this vendor exposes",
-        body: "The most consequential setting in the app. Unticking a field marks it “N/A – not exposed” on every one of that vendor's accounts. Unticking last login makes them unverifiable rather than dormant. Re-ticking demotes N/A back to blank — outstanding work — rather than inventing a value. Every one of those transitions is audited.",
+        body: "The most consequential setting in the app. Unticking a field marks it “N/A – not exposed” on every one of that vendor's accounts. Unticking last login makes them unverifiable rather than dormant. Re-ticking brings back any date that was recorded before, and leaves the rest blank, as outstanding work, rather than inventing a value. Every one of those transitions is audited.",
       },
       {
         term: "Review frequency",
@@ -280,7 +319,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       },
       {
         term: "Saved column mappings",
-        body: "How this vendor's export columns line up with the register's fields, so routine imports need no re-mapping.",
+        body: "How this vendor's export columns line up with the register's fields, and how its dates, status words and empty logins are read, so a routine import has nothing to set up. Shown on the vendor's own page, where a mapping can also be deleted.",
       },
     ],
   },
@@ -292,8 +331,8 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     roles: ["Admin", "Vendor owner"],
     paragraphs: [
       "Opening a leaver case marks the person as having left and snapshots every account they hold — across every vendor — into a checklist. Removed accounts are included so the report is a complete picture.",
-      "Work down the list. Each row takes an action and an evidence note, and optionally a file: a confirmation screenshot, an email, a ticket PDF. Choosing Removed also sets the account to Removed in the register and writes it to history.",
-      "When every row is actioned you can close the case. The result is a single report — every account, the action taken, the evidence, who did it and when — exportable as CSV or Excel. That report is the audit proof the process ran.",
+      "Work down the list. Each row takes an action and an evidence note, and optionally a file: a confirmation screenshot, an email, a ticket PDF. Choosing Removed also sets the account to Removed in the register and writes it to history. Changing that answer afterwards puts the account back as it was, unless somebody has changed its status in the meantime, or a review or another leaver case still says it is gone.",
+      "When every row is actioned you can close the case. If an account has been linked to them since the case was opened, by an import or by hand, it is added to the list then, and the case stays open until that one is answered too. The result is a single report — every account, the action taken, the evidence, who did it and when — exportable as CSV or Excel. That report is the audit proof the process ran.",
     ],
     callouts: [
       {
@@ -324,7 +363,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       },
       {
         term: "Remove",
-        body: "Sets the account to Removed in the register straight away. Downgrade records the decision — apply the new permission on the account once the vendor has actioned it.",
+        body: "Sets the account to Removed in the register straight away. Changing the outcome afterwards puts it back as it was, unless somebody has changed its status in the meantime, or a leaver case or another review still says it is gone. Downgrade records the decision — apply the new permission on the account once the vendor has actioned it.",
       },
     ],
   },
@@ -353,7 +392,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     roles: ["Admin", "Vendor owner", "Auditor"],
     paragraphs: [
       "Any view can be exported as CSV or as a real Excel workbook, including by an auditor. Exports honour the filters and sort you have applied, so what you download is what you were looking at.",
-      "The register export spells out “N/A - not exposed” in full rather than leaving a blank cell, so the distinction survives into a spreadsheet. A person's footprint and a leaver report can be exported from their own screens, and the leaver report carries a header block naming the person, their manager and the case dates so the file stands alone as evidence.",
+      "The register export spells out “N/A - not exposed” in full rather than leaving a blank cell, and writes “Never” or “Does not expire” where the vendor says there is no such date, so the distinctions survive into a spreadsheet. A person's footprint and a leaver report can be exported from their own screens, and the leaver report carries a header block naming the person, their manager and the case dates so the file stands alone as evidence.",
     ],
   },
   {
@@ -382,7 +421,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       },
       {
         term: "Vendor owner aggregate access",
-        body: "Whether vendor owners see whole-estate totals read-only, or only their own vendors.",
+        body: "Whether vendor owners see totals for every vendor under Assurance on the dashboard, or only for their own.",
       },
       {
         term: "Review \"due soon\" window",
@@ -412,10 +451,6 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       {
         term: "HR reconciliation",
         body: "The HR reference field and employee statuses exist, and the leavers-with-access report already works from them. What is missing is bulk-importing an HR active-employee list to set those statuses automatically.",
-      },
-      {
-        term: "Notifications",
-        body: "Review-due reminders and expiry warnings. Everything they would report on is already visible in the app; only the sending is absent.",
       },
       {
         term: "Vendor API pulls",
