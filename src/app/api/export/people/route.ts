@@ -1,12 +1,12 @@
 import type { Person } from "@prisma/client";
 import type { NextRequest } from "next/server";
-import { prisma } from "@/lib/db";
+import { partsOf, prisma } from "@/lib/db";
 import { currentUser } from "@/lib/auth/guards";
-import { exportFilename, exportResponse, toCsv, toXlsx, type ExportColumn } from "@/lib/export";
+import { exportResponse, type ExportColumn } from "@/lib/export";
 import { formatDate } from "@/components/ui";
 import { employmentOf, flagNewLeavers } from "@/lib/flags";
 import { peopleQuery } from "@/lib/list-queries";
-import { paramsFrom } from "@/lib/register-query";
+import { one, paramsFrom } from "@/lib/register-query";
 import { lastStaffList } from "@/lib/staff/check";
 
 /** People with a count of their access footprint. */
@@ -54,17 +54,17 @@ export async function GET(request: NextRequest) {
   if (!user) return new Response("Not signed in", { status: 401 });
 
   const params = paramsFrom(request.url);
-  const format = params.format === "xlsx" ? "xlsx" : "csv";
-
   await flagNewLeavers();
-  const people = await prisma.person.findMany({
+  const listed = await prisma.person.findMany({
     ...peopleQuery(params, (await lastStaffList())?.listDate ?? null),
-    include: {
-      accessRecords: { select: { accountStatus: true, vendorId: true, flags: true } },
-    },
+    select: { id: true },
   });
-
-  const filename = exportFilename("people", format);
-  if (format === "xlsx") return exportResponse(await toXlsx(people, COLUMNS, "People"), filename, "xlsx");
-  return exportResponse(toCsv(people, COLUMNS), filename, "csv");
+  const include = { accessRecords: { select: { accountStatus: true, vendorId: true, flags: true } } };
+  return exportResponse({
+    name: "people",
+    format: one(params, "format"),
+    sheet: "People",
+    columns: COLUMNS,
+    rows: partsOf(listed, (where) => prisma.person.findMany({ where, include })),
+  });
 }

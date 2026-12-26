@@ -11,6 +11,7 @@ import { AccessDenied, Alert, Card, PageHeader, Refusal, Stat, countRows, format
 import { requireUser } from "@/lib/auth/guards";
 import { canViewStaffLists, isAdmin } from "@/lib/auth/policy";
 import { prisma } from "@/lib/db";
+import { fingerprint } from "@/lib/edits";
 import { peopleStillHere } from "@/lib/flags";
 import { orderName } from "@/lib/import/columns";
 import { listRows } from "@/lib/import/normalise";
@@ -266,8 +267,10 @@ async function Waiting({ check, query, mayEdit }: CheckProps & { mayEdit: boolea
         ))}
       </Panel>
     );
+    // A new form once an answer is saved, or the router empties the page and fetches it again.
+    const given = shown.get(key)!.map((p) => [p.id, p.decision, p.samePerson, p.note]);
     return answerable ? (
-      <form key={key} action={answerStaffList}>
+      <form key={fingerprint({ key, given }, ["key", "given"])} action={answerStaffList}>
         {fields}
         {panel}
       </form>

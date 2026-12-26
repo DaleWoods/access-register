@@ -1,17 +1,11 @@
+import type { Prisma } from "@prisma/client";
 import type { NextRequest } from "next/server";
-import { prisma } from "@/lib/db";
+import { partsOf, prisma } from "@/lib/db";
 import { currentUser, toActor } from "@/lib/auth/guards";
 import { vendorScope } from "@/lib/auth/policy";
 import { employmentOf, flagNewLeavers } from "@/lib/flags";
-import { buildRegisterQuery, paramsFrom } from "@/lib/register-query";
-import {
-  exportFilename,
-  exportResponse,
-  statefulText,
-  toCsv,
-  toXlsx,
-  type ExportColumn,
-} from "@/lib/export";
+import { buildRegisterQuery, one, paramsFrom } from "@/lib/register-query";
+import { exportResponse, statefulText, type ExportColumn } from "@/lib/export";
 import { formatDateTime } from "@/components/ui";
 
 /**
@@ -21,34 +15,23 @@ import { formatDateTime } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-type Row = Awaited<ReturnType<typeof loadRows>>[number];
-
-async function loadRows(
-  params: Record<string, string | string[] | undefined>,
-  scope: string[] | null,
-) {
-  const { where, orderBy } = buildRegisterQuery(params, scope);
-  return prisma.accessRecord.findMany({
-    where,
-    orderBy,
-    take: 50_000,
-    include: {
-      vendor: { select: { name: true, category: true } },
-      instance: { select: { name: true } },
-      person: {
-        select: {
-          fullName: true,
-          primaryEmail: true,
-          employeeStatus: true,
-          leaveDate: true,
-          personType: true,
-          department: true,
-          lineManager: true,
-        },
-      },
+const include = {
+  vendor: { select: { name: true, category: true } },
+  instance: { select: { name: true } },
+  person: {
+    select: {
+      fullName: true,
+      primaryEmail: true,
+      employeeStatus: true,
+      leaveDate: true,
+      personType: true,
+      department: true,
+      lineManager: true,
     },
-  });
-}
+  },
+} satisfies Prisma.AccessRecordInclude;
+
+type Row = Prisma.AccessRecordGetPayload<{ include: typeof include }>;
 
 const COLUMNS: ExportColumn<Row>[] = [
   { header: "Vendor", value: (r) => r.vendor.name },
@@ -84,13 +67,14 @@ export async function GET(request: NextRequest) {
   if (!user) return new Response("Not signed in", { status: 401 });
 
   const params = paramsFrom(request.url);
-  const format = params.format === "xlsx" ? "xlsx" : "csv";
   await flagNewLeavers();
-  const rows = await loadRows(params, vendorScope(toActor(user)));
-  const filename = exportFilename("access-register", format);
-
-  if (format === "xlsx") {
-    return exportResponse(await toXlsx(rows, COLUMNS, "Access register"), filename, "xlsx");
-  }
-  return exportResponse(toCsv(rows, COLUMNS), filename, "csv");
+  const { where, orderBy } = buildRegisterQuery(params, vendorScope(toActor(user)));
+  const listed = await prisma.accessRecord.findMany({ where, orderBy, select: { id: true } });
+  return exportResponse({
+    name: "access-register",
+    format: one(params, "format"),
+    sheet: "Access register",
+    columns: COLUMNS,
+    rows: partsOf(listed, (where) => prisma.accessRecord.findMany({ where, include })),
+  });
 }

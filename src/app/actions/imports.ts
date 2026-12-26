@@ -128,6 +128,12 @@ async function saveDecision(batchId: string, change: (tx: Tx) => Promise<unknown
   return saved ? undefined : { code: "not-staged" };
 }
 
+/**
+ * What the button that was pressed said, for one that is pressed again to undo it. Going by
+ * what was saved instead, the second half of a double click undid the first.
+ */
+const isOn = (formData: FormData) => formData.get("on") === "1";
+
 /** One decision about one staged account. */
 export async function updateStagedRow(formData: FormData): Promise<void> {
   const row = await prisma.stagedRow.findUniqueOrThrow({
@@ -136,10 +142,11 @@ export async function updateStagedRow(formData: FormData): Promise<void> {
   const canonical = row.canonical as unknown as StagedCanonical;
 
   const action = String(formData.get("action") ?? "");
+  const on = isOn(formData);
   let data: Prisma.StagedRowUpdateInput = {};
 
-  if (action === "toggleSkip" && row.statusQuestion !== "STILL_LISTED") {
-    data = { skip: !row.skip };
+  if (action === "skip" && row.statusQuestion !== "STILL_LISTED") {
+    data = { skip: on };
   } else if (action === "useMatch") {
     data = { decidedPersonId: row.matchedPersonId, createPerson: false };
   } else if (action === "clearPerson") {
@@ -148,8 +155,8 @@ export async function updateStagedRow(formData: FormData): Promise<void> {
     data = { applyStatus: true };
   } else if (action === "keepRemoved" && row.statusQuestion === "STILL_LISTED") {
     data = { applyStatus: false };
-  } else if (action === "toggleRemoval" && row.statusQuestion === "REMOVED_IN_FILE") {
-    data = { applyStatus: row.applyStatus ? null : true };
+  } else if (action === "remove" && row.statusQuestion === "REMOVED_IN_FILE") {
+    data = { applyStatus: on || null };
   } else if (row.currentPersonId) {
     // Already linked to somebody. The preview only ever offers a move to the
     // owner of the address; anything else is done on the account's own page.
@@ -254,12 +261,12 @@ export async function bulkStagedDecision(formData: FormData): Promise<void> {
 }
 
 /** Tick or untick one account that is missing from the file. */
-export async function toggleMissing(formData: FormData): Promise<void> {
-  const { id, batchId, confirmRemove } = await prisma.disappearedCandidate.findUniqueOrThrow({
+export async function removeMissing(formData: FormData): Promise<void> {
+  const { id, batchId } = await prisma.disappearedCandidate.findUniqueOrThrow({
     where: { id: String(formData.get("candidateId") ?? "") },
   });
   const problem = await saveDecision(batchId, (tx) =>
-    tx.disappearedCandidate.update({ where: { id }, data: { confirmRemove: !confirmRemove } }),
+    tx.disappearedCandidate.update({ where: { id }, data: { confirmRemove: isOn(formData) } }),
   );
   redirect(previewPath(batchId, formData, problem));
 }

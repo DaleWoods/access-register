@@ -1,6 +1,6 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import type { AccessRecord } from "@prisma/client";
-import { bulkStagedDecision, toggleMissing, updateStagedRow } from "@/app/actions/imports";
+import { bulkStagedDecision, removeMissing, updateStagedRow } from "@/app/actions/imports";
 import { commitImport } from "@/lib/import/commit";
 import { plannedOutcome, type Outcome } from "@/lib/import/outcome";
 import { stageImport } from "@/lib/import/stage";
@@ -61,14 +61,14 @@ async function decideAtRandom(batchId: string) {
     if (chance(40)) await press(bulkStagedDecision, { batchId, section, action: "acceptExactNames" });
   }
   if (chance(20)) await press(bulkStagedDecision, { batchId, action: "confirmAllRemovals" });
-  const actions = ["toggleSkip", "useMatch", "clearPerson", "acceptSuggestion", "createPerson", "toggleRemoval"];
+  const actions = ["skip", "useMatch", "clearPerson", "acceptSuggestion", "createPerson", "remove"];
   for (const { id } of await prisma.stagedRow.findMany({ where: { batchId, diff: { not: "INVALID" } }, orderBy: { rowNumber: "asc" } })) {
-    if (chance(40)) await press(updateStagedRow, { rowId: id, action: pick(actions) });
+    if (chance(40)) await press(updateStagedRow, { rowId: id, action: pick(actions), on: "1" });
     // Every one of these has to be answered, and the button does nothing on the rest.
     await press(updateStagedRow, { rowId: id, action: pick(["putBack", "keepRemoved"]) });
   }
   for (const { id } of await prisma.disappearedCandidate.findMany({ where: { batchId }, orderBy: { accessRecordId: "asc" } })) {
-    if (chance(30)) await press(toggleMissing, { candidateId: id });
+    if (chance(30)) await press(removeMissing, { candidateId: id, on: "1" });
   }
 }
 

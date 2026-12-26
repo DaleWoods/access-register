@@ -1,9 +1,39 @@
 import type { AccessRecord, ReviewCycle, ReviewItem } from "@prisma/client";
+import { ANSWER_FIELDS, shownAnswer } from "@/lib/edits";
 
 type Reviewed = Pick<
   AccessRecord,
   "flags" | "justification" | "role" | "permissionLevel" | "lastReviewedAt" | "lastConfirmed"
 >;
+type Account = AccessRecord & { person: { fullName: string } | null };
+
+/** What a reviewer is shown about an account, and so what they are answering about. */
+export function detailsOf(account: Account) {
+  const { person, role, permissionLevel, accountStatus, justification, lastLogin, lastLoginState } = account;
+  return {
+    person: person?.fullName ?? "",
+    role,
+    permissionLevel,
+    accountStatus,
+    justification,
+    lastLogin: lastLogin?.toISOString() ?? null,
+    lastLoginState,
+  };
+}
+export type ReviewedDetails = ReturnType<typeof detailsOf>;
+
+/** The same with the answer so far, for `fingerprint`: nobody has agreed to what changed after they looked. */
+export const REVIEW_FIELDS = [...ANSWER_FIELDS, "details", "challenges"];
+export function shownInReview(
+  item: Pick<ReviewItem, "outcome" | "notes" | "challenges"> & { accessRecord: Account },
+  cycle: Pick<ReviewCycle, "status">,
+) {
+  return {
+    ...shownAnswer(item.outcome, item.notes, item.accessRecord),
+    details: detailsOf(item.accessRecord),
+    challenges: challengesOn(item, cycle),
+  };
+}
 
 /**
  * What to put in front of a reviewer. Until they answer, that is how things stand now:

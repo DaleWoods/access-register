@@ -98,6 +98,16 @@ They are what the acceptance criteria in the requirements rest on:
   list of fields. Answers in a review or a leaver case are the same. Without that, a
   page left open brings removed accounts back. `tests/save-freshness.test.ts` finds a
   form that has filled-in boxes and no `seen`.
+- A form that is still on the page after what it sent has been saved needs a new `key`
+  (`decided` in the import preview). With the old one, the router empties the page and
+  fetches all of it a second time, which takes seconds on the live server.
+- A button that is pressed again to undo it sends what it says (`on`). An action that
+  turns round whatever is saved undoes itself on a double click.
+- An answer in a review is about what its page showed: the details in `detailsOf` and
+  the prompts beside them (`lib/review-challenges.ts`). They are kept with it for the
+  export, and it is refused if any of them has changed. Anything new on the page that
+  somebody could decide by belongs in there, or the record says they agreed to
+  something they never saw.
 - An answer that removed an account puts it back when it is changed, but only once
   no other answer says that it is gone (`lib/removal.ts`).
 - A leave date passes without anybody saving anything. A screen or export that goes by
@@ -111,10 +121,12 @@ They are what the acceptance criteria in the requirements rest on:
 - A new server action needs a line in `tests/permissions.test.ts`, which sends every
   one of them as somebody who may not use it.
 - The live server has 512 MB, and running out takes the whole site down. Write
-  long lists with `inParts` from `lib/db.ts`, page anything that can grow (there
-  is a `Pager` in `components/`), and measure before raising `MAX_ROWS` or
-  `MAX_STAFF_ROWS`. Do it with memory capped at 512 MB and `NODE_OPTIONS` unset: a
-  cloud container can tell Node to use 8 GB, which the live server does not.
+  long lists with `inParts` from `lib/db.ts` and read them with `partsOf`, page
+  anything that can grow (there is a `Pager` in `components/`), and measure before
+  raising `MAX_ROWS` or `MAX_STAFF_ROWS`. Do it with memory capped at 512 MB and
+  `NODE_OPTIONS` unset: a cloud container can tell Node to use 8 GB, which the live
+  server does not. An export is sent as it is written (`lib/export.ts`), because
+  10,000 accounts put together as a workbook first stopped the server.
 - It also has a tenth of a processor, and Render restarts it when `/api/health` goes
   unanswered for 60 seconds. Two seconds of computing here is twenty there, so a loop
   that does not wait for the database has to pause with `takeTurns`

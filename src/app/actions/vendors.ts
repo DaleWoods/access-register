@@ -191,6 +191,9 @@ export async function createInstance(formData: FormData): Promise<void> {
   redirect(`/vendors/${vendorId}`);
 }
 
+/** What the button said, not the opposite of what is saved: a double click undid itself. */
+const isOn = (formData: FormData) => formData.get("on") === "1";
+
 export async function archiveInstance(formData: FormData): Promise<void> {
   const instanceId = String(formData.get("instanceId") ?? "");
   const instance = await prisma.vendorInstance.findUniqueOrThrow({ where: { id: instanceId } });
@@ -199,7 +202,7 @@ export async function archiveInstance(formData: FormData): Promise<void> {
 
   const updated = await prisma.vendorInstance.update({
     where: { id: instanceId },
-    data: { isArchived: !instance.isArchived },
+    data: { isArchived: isOn(formData) },
   });
   await recordDiff({
     entityType: "VendorInstance",
@@ -222,7 +225,7 @@ export async function archiveVendor(formData: FormData): Promise<void> {
   const before = await prisma.vendor.findUniqueOrThrow({ where: { id } });
   const after = await prisma.vendor.update({
     where: { id },
-    data: { isArchived: !before.isArchived },
+    data: { isArchived: isOn(formData) },
   });
 
   await recordDiff({

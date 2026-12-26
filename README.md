@@ -91,7 +91,7 @@ Every clause of [the brief](./docs/requirements.md), what happened to it, and wh
 | 3.7 | Vendors not exposing last login → `unverifiable`, never `dormant` | ✅ | Acceptance test AC4 |
 | 3.7 | Upcoming account/password expiry within a configurable window | ✅ | `expiringSoon` / `expired` flags; window is `expiryWindowDays` |
 | 3.8 | Leaver workflow: every account as a checklist, evidence + timestamp, one report | ✅ | `lib/leaver.ts`, `/leavers`; acceptance test AC7. A case cannot close while an account linked to them since it was opened is unanswered. Changing a Removed answer puts the account back, here and in a review, unless another answer still says it is gone: `lib/removal.ts` |
-| 3.9 | Review cycles: open, assign per vendor owner, keep/downgrade/remove + notes, progress, exportable close | ✅ | `actions/reviews.ts`, `/reviews` |
+| 3.9 | Review cycles: open, assign per vendor owner, keep/downgrade/remove + notes, progress, exportable close | ✅ | `actions/reviews.ts`, `/reviews`. The record of a review is `/api/export/review`: every account, including those nobody reviewed, with what each answer was about kept as the reviewer saw it (`ReviewItem.asReviewed`). Tested in `tests/reviews.test.tsx` |
 | 3.9 | Challenge prompts — dormant, no justification, permission above role, never reviewed | ✅ | `lib/review-challenges.ts`, all four plus unverifiable, leaver and not on the latest staff list |
 | 3.10 | Append-only audit of every change; history per record and per person | ✅ | `lib/audit.ts`; immutability is [a database trigger](#the-audit-log-cannot-be-edited-even-from-psql), not a convention |
 | 3.11 | Dashboard: per-vendor active/removed, dormant, unmatched, leavers, overdue review, upcoming expiries | ✅ | `/` — and now split into worklist vs assurance, with trends |
@@ -534,12 +534,12 @@ src/lib/
   leaver.ts                   leaver cases and the leaver report
   canonical-fields.ts         the field vocabulary imports map onto
   register-query.ts           filter/sort for the register, shared with exports
-  list-queries.ts             the same for people and the audit trail
+  list-queries.ts             the same for people, reviews and the audit trail
   section-pages.ts            page numbers for a screen with several lists on it
   edits.ts                    refuses to save a page that is out of date
   removal.ts                  keeps an account in step with a review or leaver answer
   take-turns.ts               lets other requests in while something long is worked out
-  export.ts                   CSV and Excel generation
+  export.ts                   CSV and Excel, written as they are sent
   auth/policy.ts              pure RBAC decisions (unit-tested)
   auth/guards.ts              server-side enforcement
   notifications/digest.ts     the daily email digest, and its notify-once logic

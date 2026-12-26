@@ -2,40 +2,30 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { requireUser, toActor } from "@/lib/auth/guards";
-import { canEditVendor, isAdmin, vendorScope } from "@/lib/auth/policy";
-import { ANSWER_FIELDS, fingerprint, shownAnswer } from "@/lib/edits";
+import { aggregateScope, canEditVendor, isAdmin, vendorScope } from "@/lib/auth/policy";
 import { flagNewLeavers } from "@/lib/flags";
-import { challengesOn } from "@/lib/review-challenges";
-import { SavedNotice } from "@/components/saved-notice";
-import {
-  Alert,
-  Card,
-  EmptyState,
-  FlagList,
-  PageHeader,
-  Stat,
-  StatefulValue,
-  StatusBadge,
-  formatDate,
-} from "@/components/ui";
-import { closeReviewCycle, recordReviewOutcome } from "@/app/actions/reviews";
+import { REVIEW_LISTS, reviewQuery, type ReviewedAccount } from "@/lib/list-queries";
+import { one, toQueryString, type SearchParams } from "@/lib/register-query";
+import { readPages } from "@/lib/section-pages";
+import { getSettings } from "@/lib/settings";
+import { KeepPlace } from "@/components/keep-place";
+import { SectionPager } from "@/components/panel";
+import { SlowButton } from "@/components/slow-button";
+import { TickBox } from "@/components/tick-box";
+import { Alert, Card, EmptyState, PageHeader, Refusal, Stat, formatDate } from "@/components/ui";
+import { closeReviewCycle } from "@/app/actions/reviews";
+import { ReviewItem } from "./review-item";
 
 export const dynamic = "force-dynamic";
 
-const OUTCOME_STYLES: Record<string, string> = {
-  KEEP: "bg-emerald-100 text-emerald-800",
-  DOWNGRADE: "bg-amber-100 text-amber-800",
-  REMOVE: "bg-red-100 text-red-800",
-};
+const PAGE_SIZE = 50;
+type List = (typeof REVIEW_LISTS)[number];
 
-export default async function ReviewCyclePage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ cycleId: string }>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
+type Props = { params: Promise<{ cycleId: string }>; searchParams: Promise<SearchParams> };
+
+export default async function ReviewCyclePage({ params, searchParams }: Props) {
   const { cycleId } = await params;
+  const query = await searchParams;
   const user = await requireUser();
   const actor = toActor(user);
   const scope = vendorScope(actor);
@@ -47,35 +37,86 @@ export default async function ReviewCyclePage({
   if (!cycle) notFound();
   await flagNewLeavers();
 
-  const [items, allItems] = await Promise.all([
-    prisma.reviewItem.findMany({
-      where: {
-        cycleId,
-        ...(scope ? { accessRecord: { vendorId: { in: scope } } } : {}),
-      },
-      include: {
-        accessRecord: { include: { vendor: true, instance: true, person: true } },
-        reviewer: true,
-      },
-      orderBy: [{ outcome: { sort: "asc", nulls: "first" } }, { accessRecord: { vendor: { name: "asc" } } }],
-    }),
-    prisma.reviewItem.findMany({
-      where: { cycleId },
-      select: { outcome: true, accessRecord: { select: { vendorId: true, vendor: { select: { name: true } } } } },
-    }),
-  ]);
+  // Whose figures these are: everybody's, or only those of the vendors this person owns.
+  const { vendorOwnerAggregateAccess } = await getSettings();
+  const counted = aggregateScope(actor, vendorOwnerAggregateAccess);
+  const vendors = await progressByVendor(cycleId, counted);
+  const total = sum(vendors, (v) => v.total);
+  const done = sum(vendors, (v) => v.done);
+  const outstanding = total - done;
 
-  const done = allItems.filter((i) => i.outcome).length;
-  const byVendor = new Map<string, { name: string; total: number; done: number }>();
-  for (const item of allItems) {
-    const key = item.accessRecord.vendorId;
-    const entry = byVendor.get(key) ?? { name: item.accessRecord.vendor.name, total: 0, done: 0 };
-    entry.total += 1;
-    if (item.outcome) entry.done += 1;
-    byVendor.set(key, entry);
-  }
+  // An answer that was not saved. Its account may be anywhere by now, because somebody else
+  // has answered, so it is shown at the top instead of in its list, to be answered again.
+  const problem = one(query, "problem");
+  const everything = reviewQuery(cycleId, scope, {});
+  const refused = problem
+    ? await prisma.reviewItem.findFirst({ ...everything, where: { ...everything.where, id: one(query, "at") ?? "" } })
+    : null;
+  const again = problem === "changed" ? refused : null;
 
-  const overdue = cycle.status === "OPEN" && cycle.dueAt < new Date();
+  // What this person may look at, which can be one vendor out of several.
+  const vendorId = one(query, "vendor");
+  const mayOpen = (id: string) => !scope || scope.includes(id);
+  const picked = vendors.filter((v) => mayOpen(v.id) && (!vendorId || v.id === vendorId));
+  const size: Record<List, number> = {
+    todo: sum(picked, (v) => v.total - v.done),
+    done: sum(picked, (v) => v.done),
+  };
+  if (again && picked.some((v) => v.id === again.accessRecord.vendorId)) size[again.outcome ? "done" : "todo"] -= 1;
+  const pages = readPages(REVIEW_LISTS, (list) => one(query, list), { rowsIn: (list) => size[list], size: PAGE_SIZE });
+
+  const shared = reviewQuery(cycleId, scope, query);
+  const show = (list: List) =>
+    prisma.reviewItem.findMany({
+      ...shared,
+      where: { ...shared.where, outcome: list === "todo" ? null : { not: null }, NOT: { id: again?.id ?? "" } },
+      // Somebody who pressed the wrong thing finds it at the top.
+      ...(list === "done" ? { orderBy: [{ reviewedAt: "desc" as const }, { id: "asc" as const }] } : {}),
+      skip: (pages[list] - 1) * PAGE_SIZE,
+      take: PAGE_SIZE,
+    });
+  const [todoItems, doneItems] = await Promise.all([show("todo"), show("done")]);
+
+  const address = (changes: SearchParams = {}) =>
+    toQueryString({
+      vendor: vendorId,
+      ...Object.fromEntries(REVIEW_LISTS.flatMap((list) => (pages[list] > 1 ? [[list, String(pages[list])]] : []))),
+      ...changes,
+    });
+  const open = cycle.status === "OPEN";
+  const overdue = open && cycle.dueAt < new Date();
+
+  const card = (item: ReviewedAccount) => (
+    <ReviewItem
+      item={item}
+      cycle={cycle}
+      view={address()}
+      editable={open && canEditVendor(actor, item.accessRecord.vendorId)}
+    />
+  );
+  const list = (key: List, title: string, items: ReviewedAccount[]) =>
+    size[key] ? (
+      <div id={key} className="mb-6 scroll-mt-24">
+        <h2 className="mb-2 text-sm font-semibold text-slate-700">
+          {title} ({size[key]})
+        </h2>
+        <div className="space-y-3">
+          {items.map((item) => (
+            // Not the same id in both, because an account that has been answered is not to be
+            // followed to where it goes: the next one takes its place.
+            <div key={item.id} id={`${key}-${item.id}`} className="scroll-mt-24">
+              {card(item)}
+            </div>
+          ))}
+        </div>
+        <SectionPager
+          page={pages[key]}
+          total={size[key]}
+          size={PAGE_SIZE}
+          href={(page) => `/reviews/${cycleId}?${address({ [key]: String(page) })}#${key}`}
+        />
+      </div>
+    ) : null;
 
   return (
     <>
@@ -89,45 +130,68 @@ export default async function ReviewCyclePage({
             <Link href="/reviews" className="btn-secondary">
               All cycles
             </Link>
-            {isAdmin(user.role) && cycle.status === "OPEN" ? (
-              <form action={closeReviewCycle}>
-                <input type="hidden" name="cycleId" value={cycleId} />
-                <button type="submit" className="btn-primary">
-                  Close cycle
-                </button>
-              </form>
-            ) : null}
+            {(["csv", "xlsx"] as const).map((format) => (
+              <a
+                key={format}
+                className="btn-secondary"
+                href={`/api/export/review?${toQueryString({ cycleId, vendor: vendorId, format })}`}
+              >
+                Export {format === "csv" ? "CSV" : "Excel"}
+              </a>
+            ))}
           </>
         }
       />
 
-      <SavedNotice searchParams={await searchParams} accounts={items} />
+      {problem ? (
+        <Refusal title={`Nothing was saved${refused ? ` for ${nameOf(refused)}` : ""}`}>
+          {problem === "closed" ? (
+            <>
+              This review was closed before your answer was saved, so your answer is not part of it. If the account
+              should be removed, that can still be done{" "}
+              {refused ? (
+                <Link href={`/register/${refused.accessRecordId}`} className="link">
+                  on the account itself
+                </Link>
+              ) : (
+                "on the account itself"
+              )}
+              .
+            </>
+          ) : (
+            "The account, or the answer for it, has changed since you opened the page. It is at the top of this page as it is now. Check it there, then answer again."
+          )}
+        </Refusal>
+      ) : null}
+      {again ? (
+        <div id="refused" tabIndex={-1} className="mb-6 scroll-mt-24">
+          {card(again)}
+        </div>
+      ) : null}
 
-      {cycle.status === "CLOSED" ? (
+      {!open ? (
         <div className="mb-4">
           <Alert tone="success" title="Cycle closed">
-            Closed {formatDate(cycle.closedAt)}. This page and its export are the audit record for
-            this review.
+            Closed {formatDate(cycle.closedAt)}. The export is the audit record for this review. It has every
+            account, including any that nobody reviewed.
           </Alert>
         </div>
-      ) : overdue ? (
+      ) : overdue && (outstanding || !counted) ? (
         <div className="mb-4">
           <Alert tone="error" title="Overdue">
-            This cycle passed its due date of {formatDate(cycle.dueAt)} with {allItems.length - done}{" "}
-            account{allItems.length - done === 1 ? "" : "s"} still unreviewed.
+            This cycle passed its due date of {formatDate(cycle.dueAt)}
+            {outstanding
+              ? ` with ${counted ? `${outstanding} of your accounts` : accounts(outstanding)} still unreviewed.`
+              : ". Every account has been reviewed, so it can be closed."}
           </Alert>
         </div>
       ) : null}
 
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Accounts in cycle" value={allItems.length} />
-        <Stat label="Reviewed" value={done} tone={done === allItems.length ? "good" : "default"} />
-        <Stat
-          label="Outstanding"
-          value={allItems.length - done}
-          tone={allItems.length - done ? "warn" : "good"}
-        />
-        <Stat label="Vendors" value={byVendor.size} />
+        <Stat label={counted ? "Your accounts" : "Accounts in cycle"} value={total} />
+        <Stat label="Reviewed" value={done} tone={outstanding ? "default" : "good"} />
+        <Stat label="Outstanding" value={outstanding} tone={outstanding ? "warn" : "good"} />
+        <Stat label={counted ? "Your vendors" : "Vendors"} value={vendors.length} />
       </div>
 
       <Card title="Progress by vendor" className="mb-4 overflow-hidden">
@@ -142,159 +206,103 @@ export default async function ReviewCyclePage({
               </tr>
             </thead>
             <tbody>
-              {[...byVendor.values()]
-                .sort((a, b) => a.name.localeCompare(b.name))
-                .map((entry) => (
-                  <tr key={entry.name}>
-                    <td className="font-medium">{entry.name}</td>
-                    <td className="tabular-nums">{entry.done}</td>
-                    <td className="tabular-nums">{entry.total}</td>
-                    <td>
-                      <div className="h-2 w-40 overflow-hidden rounded-full bg-slate-200">
-                        <div
-                          className="h-full rounded-full bg-emerald-500"
-                          style={{ width: `${entry.total ? (entry.done / entry.total) * 100 : 0}%` }}
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+              {vendors.map((vendor) => (
+                <tr key={vendor.id}>
+                  <td className="font-medium">
+                    {mayOpen(vendor.id) ? (
+                      <Link href={`/reviews/${cycleId}?vendor=${vendor.id}`} className="link">
+                        {vendor.name}
+                      </Link>
+                    ) : (
+                      vendor.name
+                    )}
+                  </td>
+                  <td className="tabular-nums">{vendor.done}</td>
+                  <td className="tabular-nums">{vendor.total}</td>
+                  <td>
+                    <div className="h-2 w-40 overflow-hidden rounded-full bg-slate-200">
+                      <div
+                        className="h-full rounded-full bg-emerald-500"
+                        style={{ width: `${(vendor.done / vendor.total) * 100}%` }}
+                      />
+                    </div>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
       </Card>
 
-      <h2 className="mb-2 text-sm font-semibold text-slate-700">
-        Your accounts to review ({items.length})
-      </h2>
+      {open && isAdmin(user.role) ? (
+        <Card title="Close this review" className="mb-4">
+          <form action={closeReviewCycle} className="card-body flex flex-wrap items-center justify-between gap-3">
+            <input type="hidden" name="cycleId" value={cycleId} />
+            <div className="text-sm text-slate-600">
+              {outstanding ? (
+                <label className="flex items-center gap-2 font-medium text-slate-900">
+                  <TickBox name="force" value="1" required />
+                  Close it with {accounts(outstanding)} not reviewed
+                </label>
+              ) : (
+                <p className="font-medium text-slate-900">Every account has been reviewed.</p>
+              )}
+              <p className="mt-1 text-xs">Once it is closed, answers cannot be added or changed.</p>
+            </div>
+            <SlowButton working="Closing…" className="btn-primary">
+              Close cycle
+            </SlowButton>
+          </form>
+        </Card>
+      ) : null}
 
-      {items.length === 0 ? (
+      {vendorId ? (
+        <p className="mb-4 text-sm text-slate-600">
+          Showing only {picked[0]?.name ?? "a vendor with nothing for you to look at"}.{" "}
+          <Link href={`/reviews/${cycleId}`} className="link">
+            Show every vendor
+          </Link>
+        </p>
+      ) : null}
+
+      {size.todo + size.done === 0 && !again ? (
         <Card>
           <EmptyState>Nothing in this cycle is assigned to the vendors you can act on.</EmptyState>
         </Card>
-      ) : (
-        <div className="space-y-3">
-          {items.map((item) => {
-            const editable =
-              cycle.status === "OPEN" && canEditVendor(actor, item.accessRecord.vendorId);
-            const seen = fingerprint(shownAnswer(item.outcome, item.notes, item.accessRecord), ANSWER_FIELDS);
-            const challenges = challengesOn(item, cycle);
-            return (
-              <Card key={item.id}>
-                <div className="card-header">
-                  <div>
-                    <h3 className="text-sm font-semibold">
-                      {item.accessRecord.vendor.name}
-                      {item.accessRecord.instance ? ` — ${item.accessRecord.instance.name}` : ""}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      <Link href={`/register/${item.accessRecordId}`} className="link font-mono">
-                        {item.accessRecord.rawUsername || item.accessRecord.rawEmail}
-                      </Link>
-                      {item.accessRecord.person ? (
-                        <>
-                          {" · "}
-                          <Link href={`/people/${item.accessRecord.person.id}`} className="link">
-                            {item.accessRecord.person.fullName}
-                          </Link>
-                        </>
-                      ) : (
-                        " · unmatched"
-                      )}
-                      {item.accessRecord.role ? ` · ${item.accessRecord.role}` : ""}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <StatusBadge status={item.accessRecord.accountStatus} />
-                    {item.outcome ? (
-                      <span className={`badge ${OUTCOME_STYLES[item.outcome]}`}>
-                        {item.outcome.toLowerCase()}
-                      </span>
-                    ) : (
-                      <span className="badge bg-slate-200 text-slate-700">not reviewed</span>
-                    )}
-                  </div>
-                </div>
+      ) : null}
 
-                <div className="card-body space-y-3">
-                  <div className="grid gap-3 text-xs md:grid-cols-4">
-                    <div>
-                      <span className="text-slate-500">Last login: </span>
-                      <StatefulValue
-                        value={item.accessRecord.lastLogin}
-                        state={item.accessRecord.lastLoginState}
-                        none="Never"
-                      />
-                    </div>
-                    <div>
-                      <span className="text-slate-500">Permission: </span>
-                      {item.accessRecord.permissionLevel || "—"}
-                    </div>
-                    <div>
-                      <span className="text-slate-500">Justification: </span>
-                      {item.accessRecord.justification || (
-                        <span className="italic text-amber-600">none recorded</span>
-                      )}
-                    </div>
-                    <div>
-                      <FlagList flags={item.accessRecord.flags} />
-                    </div>
-                  </div>
-
-                  {challenges.length ? (
-                    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
-                      <p className="text-xs font-semibold text-amber-900">Worth challenging</p>
-                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-amber-900">
-                        {challenges.map((challenge) => (
-                          <li key={challenge}>{challenge}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-
-                  {item.reviewedAt ? (
-                    <p className="text-xs text-slate-500">
-                      {item.outcome?.toLowerCase()} by {item.reviewer?.fullName ?? "unknown"} on{" "}
-                      {formatDate(item.reviewedAt)}
-                      {item.notes ? ` — ${item.notes}` : ""}
-                    </p>
-                  ) : null}
-
-                  {editable ? (
-                    <form key={seen} action={recordReviewOutcome} className="grid gap-3 md:grid-cols-4">
-                      <input type="hidden" name="itemId" value={item.id} />
-                      <input type="hidden" name="seen" value={seen} />
-                      <div>
-                        <label className="label">Outcome</label>
-                        <select name="outcome" defaultValue={item.outcome ?? "KEEP"} className="input">
-                          <option value="KEEP">Keep</option>
-                          <option value="DOWNGRADE">Downgrade</option>
-                          <option value="REMOVE">Remove</option>
-                        </select>
-                      </div>
-                      <div className="md:col-span-2">
-                        <label className="label">Notes</label>
-                        <input name="notes" defaultValue={item.notes} className="input" />
-                      </div>
-                      <div className="flex items-end">
-                        <button type="submit" className="btn-primary btn-sm">
-                          Record
-                        </button>
-                      </div>
-                      <p className="md:col-span-4 text-[11px] text-slate-500">
-                        Choosing &ldquo;Remove&rdquo; sets the account to Removed in the register. Changing it
-                        afterwards puts the account back, unless a leaver case or another review still says it
-                        is gone. &ldquo;Downgrade&rdquo; records the decision — apply the new permission on the
-                        account itself once the vendor has actioned it.
-                      </p>
-                    </form>
-                  ) : null}
-                </div>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+      <KeepPlace renderedAt={Date.now()}>
+        {open && size.todo && todoItems.some((item) => canEditVendor(actor, item.accessRecord.vendorId)) ? (
+          <p className="mb-3 text-xs text-slate-500">
+            &ldquo;Remove&rdquo; sets the account to Removed in the register. Changing it afterwards puts the
+            account back, unless a leaver case or another review still says it is gone. &ldquo;Downgrade&rdquo;
+            records the decision: apply the new permission on the account itself once the vendor has actioned it.
+          </p>
+        ) : null}
+        {list("todo", open ? (scope ? "Your accounts still to review" : "Still to review") : "Not reviewed", todoItems)}
+        {list("done", scope ? "Your accounts already reviewed" : "Reviewed", doneItems)}
+      </KeepPlace>
     </>
   );
+}
+
+const sum = <T,>(rows: T[], of: (row: T) => number) => rows.reduce((n, row) => n + of(row), 0);
+const accounts = (n: number) => `${n} account${n === 1 ? "" : "s"}`;
+const nameOf = ({ accessRecord: { rawUsername, rawEmail, vendor } }: ReviewedAccount) =>
+  `${rawUsername || rawEmail} at ${vendor.name}`;
+
+async function progressByVendor(cycleId: string, scope: string[] | null) {
+  const items = await prisma.reviewItem.findMany({
+    where: { cycleId, ...(scope ? { accessRecord: { vendorId: { in: scope } } } : {}) },
+    select: { outcome: true, accessRecord: { select: { vendorId: true, vendor: { select: { name: true } } } } },
+  });
+  const vendors = new Map<string, { id: string; name: string; total: number; done: number }>();
+  for (const { outcome, accessRecord } of items) {
+    const { vendorId: id, vendor } = accessRecord;
+    const entry = vendors.get(id) ?? { id, name: vendor.name, total: 0, done: 0 };
+    entry.total += 1;
+    if (outcome) entry.done += 1;
+    vendors.set(id, entry);
+  }
+  return [...vendors.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

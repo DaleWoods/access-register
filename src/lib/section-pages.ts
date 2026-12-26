@@ -33,15 +33,20 @@ export function pagesQuery(pages: Record<string, number>): string {
   ).toString();
 }
 
-/** Where to go after a decision: the same pages again, saying what went wrong if anything did. */
+/**
+ * Where to go after a decision: the same pages again, saying what went wrong if
+ * anything did. `filters` are whatever else in the address has to be kept.
+ */
 export function pathAfter(
   path: string,
   sections: readonly string[],
   formData: FormData,
   problem?: { code: string; row?: string },
+  filters: readonly string[] = [],
 ): string {
   const sent = new URLSearchParams(String(formData.get("view") ?? ""));
   const params = new URLSearchParams(pagesQuery(readPages(sections, (key) => sent.get(key))));
+  for (const key of filters) if (sent.get(key)) params.set(key, sent.get(key)!);
   if (problem) params.set("problem", problem.code);
   if (problem?.row) params.set("at", problem.row);
   const query = params.toString();

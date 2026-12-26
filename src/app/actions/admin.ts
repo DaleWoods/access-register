@@ -75,21 +75,23 @@ export async function setUserRole(formData: FormData): Promise<void> {
   redirect("/admin");
 }
 
-export async function toggleUserActive(formData: FormData): Promise<void> {
+export async function setUserActive(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
   const context = { actor: actorFrom(admin), source: "MANUAL" as const, correlationId: newCorrelationId() };
 
   const userId = String(formData.get("userId") ?? "");
+  // What the button said, not the opposite of what is saved: a double click undid itself.
+  const isActive = formData.get("on") === "1";
   const before = await prisma.appUser.findUniqueOrThrow({ where: { id: userId } });
 
-  if (before.isActive && before.role === "ADMIN") {
+  if (!isActive && before.isActive && before.role === "ADMIN") {
     const admins = await prisma.appUser.count({ where: { role: "ADMIN", isActive: true } });
     if (admins <= 1) throw new Error("There must be at least one active admin");
   }
 
   const after = await prisma.appUser.update({
     where: { id: userId },
-    data: { isActive: !before.isActive },
+    data: { isActive },
   });
   await recordDiff({
     entityType: "AppUser",

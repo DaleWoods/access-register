@@ -4,8 +4,8 @@ import { one, type SearchParams } from "@/lib/register-query";
 import { peopleStanding, STANDINGS, type Standing } from "@/lib/staff/standing";
 
 /**
- * What the People list and the audit trail are filtered to. Each screen shares
- * this with its export, so the file holds what was on the screen.
+ * What the People list, the audit trail and a review are filtered to. Each screen
+ * shares this with its export, so the file holds what was on the screen.
  */
 
 const containing = (q: string) => ({ contains: q, mode: "insensitive" as const });
@@ -31,6 +31,30 @@ export function peopleQuery(params: SearchParams, latestList: Date | null) {
     orderBy: [{ fullName: "asc" }, { id: "asc" }],
   } satisfies Prisma.PersonFindManyArgs;
 }
+
+/** The two lists on a review's page: what is still to be looked at, and what has been. */
+export const REVIEW_LISTS = ["todo", "done"] as const;
+
+/** `scope` is the vendors somebody may see the accounts of, or null for all of them. */
+export function reviewQuery(cycleId: string, scope: string[] | null, params: SearchParams) {
+  const vendorId = one(params, "vendor");
+  return {
+    where: {
+      cycleId,
+      accessRecord: {
+        AND: [...(scope ? [{ vendorId: { in: scope } }] : []), ...(vendorId ? [{ vendorId }] : [])],
+      },
+    },
+    orderBy: [
+      { accessRecord: { vendor: { name: "asc" } } },
+      { accessRecord: { rawUsername: "asc" } },
+      { accessRecord: { rawEmail: "asc" } },
+      { id: "asc" },
+    ],
+    include: { accessRecord: { include: { vendor: true, instance: true, person: true } }, reviewer: true },
+  } satisfies Prisma.ReviewItemFindManyArgs;
+}
+export type ReviewedAccount = Prisma.ReviewItemGetPayload<ReturnType<typeof reviewQuery>>;
 
 export function auditQuery(params: SearchParams) {
   const q = one(params, "q");

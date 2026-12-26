@@ -126,10 +126,11 @@ them only deliberately:
   `id`. Otherwise a download is not what was on screen, and rows go missing
   between pages.
 - **The server is small.** The live one has 512 MB and a tenth of a processor for
-  everything. Write long lists with `inParts` from `lib/db.ts`, page anything that
-  can grow, and measure under the same limits before raising one. A loop that only
-  computes has to pause with `takeTurns` (`lib/take-turns.ts`): Render restarts a
-  server that is too busy to answer its health check.
+  everything. Write long lists with `inParts` from `lib/db.ts` and read them with
+  `partsOf`, page anything that can grow, and measure under the same limits before
+  raising one. A loop that only computes has to pause with `takeTurns`
+  (`lib/take-turns.ts`): Render restarts a server that is too busy to answer its
+  health check.
 - **A password reset always clears the login lockout in the same write** —
   from the Admin screen, or via `BOOTSTRAP_ADMIN_FORCE_RESET`. Otherwise the
   new password is refused until the old lockout runs out on its own.

@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
-import { requireUser } from "@/lib/auth/guards";
-import { isAdmin } from "@/lib/auth/policy";
+import { requireUser, toActor } from "@/lib/auth/guards";
+import { aggregateScope, isAdmin } from "@/lib/auth/policy";
+import { getSettings } from "@/lib/settings";
+import { SlowButton } from "@/components/slow-button";
 import { Card, EmptyState, PageHeader, formatDate } from "@/components/ui";
 import { openReviewCycle } from "@/app/actions/reviews";
 
@@ -9,14 +11,17 @@ export const dynamic = "force-dynamic";
 
 export default async function ReviewsPage() {
   const user = await requireUser();
+  const own = aggregateScope(toActor(user), (await getSettings()).vendorOwnerAggregateAccess);
+  const counted = own ? { accessRecord: { vendorId: { in: own } } } : {};
 
-  const cycles = await prisma.reviewCycle.findMany({
-    orderBy: [{ status: "asc" }, { openedAt: "desc" }],
-    include: {
-      openedBy: true,
-      items: { select: { outcome: true } },
-    },
-  });
+  const [cycles, answered] = await Promise.all([
+    prisma.reviewCycle.findMany({
+      orderBy: [{ status: "asc" }, { openedAt: "desc" }],
+      include: { openedBy: true, _count: { select: { items: { where: counted } } } },
+    }),
+    prisma.reviewItem.groupBy({ by: ["cycleId"], where: { outcome: { not: null }, ...counted }, _count: true }),
+  ]);
+  const doneIn = new Map(answered.map((cycle) => [cycle.cycleId, cycle._count]));
 
   return (
     <>
@@ -39,14 +44,14 @@ export default async function ReviewsPage() {
                       <th>Type</th>
                       <th>Status</th>
                       <th>Due</th>
-                      <th>Progress</th>
+                      <th>{own ? "Your accounts" : "Progress"}</th>
                       <th>Opened by</th>
                     </tr>
                   </thead>
                   <tbody>
                     {cycles.map((cycle) => {
-                      const done = cycle.items.filter((i) => i.outcome).length;
-                      const total = cycle.items.length;
+                      const done = doneIn.get(cycle.id) ?? 0;
+                      const total = cycle._count.items;
                       const percent = total ? Math.round((done / total) * 100) : 0;
                       const overdue = cycle.status === "OPEN" && cycle.dueAt < new Date();
                       return (
@@ -115,9 +120,9 @@ export default async function ReviewsPage() {
                   <label className="label">Due date</label>
                   <input type="date" name="dueAt" className="input" required />
                 </div>
-                <button type="submit" className="btn-primary w-full">
+                <SlowButton working="Opening…" className="btn-primary w-full">
                   Open cycle
-                </button>
+                </SlowButton>
                 <p className="text-[11px] text-slate-500">
                   Every live account on a non-archived vendor is pulled into the cycle and assigned
                   to that vendor&apos;s owner.

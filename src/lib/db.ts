@@ -19,13 +19,29 @@ export const prisma =
 
 if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
 
+const PART = 500;
+
 /**
  * A long list, a part at a time. Written all in one go, a few thousand rows take
  * more memory than the live server has.
  */
 export async function inParts<T>(items: T[], write: (part: T[]) => Promise<unknown>): Promise<void> {
-  const size = 500;
-  for (let i = 0; i < items.length; i += size) await write(items.slice(i, i + size));
+  for (let i = 0; i < items.length; i += PART) await write(items.slice(i, i + PART));
+}
+
+/**
+ * The same for reading. `listed` settles which rows there are and their order, so
+ * that one changed meanwhile is neither left out nor there twice.
+ */
+export async function* partsOf<T extends { id: string }>(
+  listed: { id: string }[],
+  read: (where: { id: { in: string[] } }) => Promise<T[]>,
+): AsyncGenerator<T[]> {
+  for (let i = 0; i < listed.length; i += PART) {
+    const ids = listed.slice(i, i + PART).map(({ id }) => id);
+    const found = new Map((await read({ id: { in: ids } })).map((row) => [row.id, row]));
+    yield ids.flatMap((id) => found.get(id) ?? []);
+  }
 }
 
 /**

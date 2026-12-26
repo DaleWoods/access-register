@@ -23,7 +23,7 @@ import {
   bulkStagedDecision,
   commitStagedBatch,
   discardStagedBatch,
-  toggleMissing,
+  removeMissing,
 } from "@/app/actions/imports";
 import { orderName } from "@/lib/import/columns";
 import { describeOutcome, plannedOutcome, type Outcome } from "@/lib/import/outcome";
@@ -214,13 +214,13 @@ export default async function ImportPreviewPage({
     </>
   );
   const bulk = (action: string, label: string, section?: Section) => (
-    <form action={bulkStagedDecision} key={action}>
+    <form key={`${label} ${unanswered}`} action={bulkStagedDecision}>
       {batchFields}
       <input type="hidden" name="action" value={action} />
       {section ? <input type="hidden" name="section" value={section} /> : null}
-      <button type="submit" className="btn-secondary btn-sm">
+      <SlowButton name="" className="btn-secondary btn-sm">
         {label}
-      </button>
+      </SlowButton>
     </form>
   );
   const peopleButtons = async (section: Section) => {
@@ -481,7 +481,8 @@ export default async function ImportPreviewPage({
                     {editable ? (
                       <Decide
                         row={row}
-                        action="toggleRemoval"
+                        action="remove"
+                        on={!row.applyStatus}
                         context={context}
                         button={<RemoveTick on={Boolean(row.applyStatus)} />}
                       />
@@ -509,8 +510,9 @@ export default async function ImportPreviewPage({
                 </td>
                 <td>
                   {editable ? (
-                    <form action={toggleMissing}>
+                    <form key={String(confirmRemove)} action={removeMissing}>
                       <input type="hidden" name="candidateId" value={id} />
+                      <input type="hidden" name="on" value={confirmRemove ? "" : "1"} />
                       <input type="hidden" name="view" value={context.view} />
                       <RemoveTick on={confirmRemove} />
                     </form>
@@ -707,9 +709,9 @@ export default async function ImportPreviewPage({
               ) : null}
               <form action={discardStagedBatch}>
                 {batchFields}
-                <button type="submit" className="btn-secondary">
+                <SlowButton name="" working="Discarding…" className="btn-secondary">
                   Discard
-                </button>
+                </SlowButton>
               </form>
             </div>
           </div>

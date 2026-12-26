@@ -1,16 +1,22 @@
 import type { AppRole } from "@prisma/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { removeMissing, updateStagedRow } from "@/app/actions/imports";
 import ImportPreviewPage from "@/app/import/[batchId]/page";
 import ImportPage from "@/app/import/page";
 import { stageImport } from "@/lib/import/stage";
-import { STANDARD_MAPPING, TEST_USER, makeVendor, prisma, resetDatabase } from "./helpers";
+import { STANDARD_MAPPING, TEST_USER, asShown, makeVendor, press, prisma, resetDatabase } from "./helpers";
 
 /** The import screens as somebody reading them sees them. */
 
 let role: AppRole = "ADMIN";
 vi.mock("@/lib/auth/session", () => ({ getSession: async () => ({ ...TEST_USER, role }) }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    throw Object.assign(new Error("redirect"), { url });
+  },
+}));
 
 beforeEach(async () => {
   role = "ADMIN";
@@ -105,6 +111,41 @@ it("shows the last page there is of a section when the one asked for has gone, a
   const refused = await open(staged.batchId, { problem: "stale" });
   expect(refused).toMatch(/<div role="alert" class="sticky [^>]*>.*The register has changed since this preview was made/);
   expect(await open(staged.batchId)).not.toContain('role="alert"');
+});
+
+it("does what a button says once, even with a double click, and can be told to undo it", async () => {
+  const vendor = await makeVendor();
+  await prisma.accessRecord.createMany({
+    data: ["listed", "absent"].map((name) => ({ vendorId: vendor.id, matchKey: `u:${name}`, rawUsername: name })),
+  });
+  const staged = await stageImport({
+    vendorId: vendor.id,
+    instanceId: null,
+    sourceFilename: "export.csv",
+    text: "username,email,name,role,status,last_login\nlisted,,,,Deleted,\nadded,,,User,Active,\n",
+    mapping: STANDARD_MAPPING,
+    choices: { status: { field: "accountStatus", statuses: { deleted: "REMOVED" } } },
+    userId: TEST_USER.id,
+  });
+  if (!staged.ok) throw new Error(staged.errors.join("; "));
+
+  const { batchId } = staged;
+  for (const saved of [1, 0]) {
+    const html = await open(batchId);
+    for (const [action, having] of [
+      [updateStagedRow, 'value="skip"'],
+      [updateStagedRow, 'value="remove"'],
+      [removeMissing, 'name="candidateId"'],
+    ] as const) {
+      // Both halves of it send what the page said when it was pressed.
+      for (let i = 0; i < 2; i++) await press(action, asShown(html, having));
+    }
+    expect([
+      await prisma.stagedRow.count({ where: { batchId, skip: true } }),
+      await prisma.stagedRow.count({ where: { batchId, applyStatus: true } }),
+      await prisma.disappearedCandidate.count({ where: { batchId, confirmRemove: true } }),
+    ]).toEqual([saved, saved, saved]);
+  }
 });
 
 describe("the list of imports", () => {

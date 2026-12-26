@@ -1,14 +1,7 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { currentUser } from "@/lib/auth/guards";
-import {
-  exportFilename,
-  exportResponse,
-  statefulText,
-  toCsv,
-  toXlsx,
-  type ExportColumn,
-} from "@/lib/export";
+import { exportResponse, statefulText, type ExportColumn } from "@/lib/export";
 import { formatDateTime } from "@/components/ui";
 import { employmentOf, flagNewLeavers } from "@/lib/flags";
 
@@ -56,12 +49,13 @@ export async function GET(request: NextRequest) {
   const personId = url.searchParams.get("personId");
   if (!personId) return new Response("personId is required", { status: 400 });
 
-  const format = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
   await flagNewLeavers();
-  const rows = await load(personId);
   const person = await prisma.person.findUnique({ where: { id: personId } });
-
-  const filename = exportFilename(`access-footprint-${person?.fullName ?? "person"}`, format);
-  if (format === "xlsx") return exportResponse(await toXlsx(rows, COLUMNS, "Footprint"), filename, "xlsx");
-  return exportResponse(toCsv(rows, COLUMNS), filename, "csv");
+  return exportResponse({
+    name: `access-footprint-${person?.fullName ?? "person"}`,
+    format: url.searchParams.get("format"),
+    sheet: "Footprint",
+    columns: COLUMNS,
+    rows: [await load(personId)],
+  });
 }

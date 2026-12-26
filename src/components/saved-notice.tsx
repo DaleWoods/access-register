@@ -1,4 +1,4 @@
-import { Alert } from "@/components/ui";
+import { Alert, Refusal } from "@/components/ui";
 
 /**
  * Confirmation after a save.
@@ -29,12 +29,10 @@ export function SavedNotice({
     const account = accounts.find(({ id }) => id === one(searchParams.at))?.accessRecord;
     const name = account && `${account.rawUsername || account.rawEmail} at ${account.vendor.name}`;
     return (
-      <div className="mb-4">
-        <Alert tone="error" title={`Nothing was saved${name ? ` for ${name}` : ""}`}>
-          This has changed since you opened the page, so saving it would have put the old details back.
-          Here is how it is now. Check it, then make your change again.
-        </Alert>
-      </div>
+      <Refusal title={`Nothing was saved${name ? ` for ${name}` : ""}`}>
+        This has changed since you opened the page, so saving it would have put the old details back. Here
+        is how it is now. Check it, then make your change again.
+      </Refusal>
     );
   }
 

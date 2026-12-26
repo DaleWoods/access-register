@@ -157,9 +157,9 @@ describe("two accounts with one address", () => {
     }],
     ["including an account again that was skipped", async (batchId) => {
       await decide(batchId, "u:dwoods", "acceptSuggestion");
-      await decide(batchId, "u:dwoods", "toggleSkip");
+      await decide(batchId, "u:dwoods", "skip", { on: "1" });
       await decide(batchId, "u:dwoods-admin", "createPerson");
-      await decide(batchId, "u:dwoods", "toggleSkip");
+      await decide(batchId, "u:dwoods", "skip");
     }],
   ])("do not keep one that was asked for before somebody was chosen by %s", async (_how, choose) => {
     const vendor = await makeVendor();

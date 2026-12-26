@@ -78,6 +78,7 @@ export default async function VendorPage({
             {isAdmin(user.role) ? (
               <form action={archiveVendor}>
                 <input type="hidden" name="id" value={id} />
+                <input type="hidden" name="on" value={vendor.isArchived ? "" : "1"} />
                 <button type="submit" className="btn-secondary">
                   {vendor.isArchived ? "Unarchive" : "Archive"}
                 </button>
@@ -129,6 +130,7 @@ export default async function VendorPage({
                       {editable ? (
                         <form action={archiveInstance}>
                           <input type="hidden" name="instanceId" value={instance.id} />
+                          <input type="hidden" name="on" value={instance.isArchived ? "" : "1"} />
                           <button type="submit" className="btn-secondary btn-sm">
                             {instance.isArchived ? "Restore" : "Archive"}
                           </button>

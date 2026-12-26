@@ -257,10 +257,12 @@ export function countRows(rows: number): string {
  * Why nothing was done. For pages that go back to the row somebody was working on, where
  * a message at the top would be out of sight and the button would seem to do nothing.
  */
-export function Refusal({ children }: { children: ReactNode }) {
+export function Refusal({ title, children }: { title?: string; children: ReactNode }) {
   return (
     <div role="alert" className="sticky top-2 z-20 mb-3 rounded-md shadow-lg">
-      <Alert tone="error">{children}</Alert>
+      <Alert tone="error" title={title}>
+        {children}
+      </Alert>
     </div>
   );
 }

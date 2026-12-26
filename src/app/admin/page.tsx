@@ -9,8 +9,8 @@ import {
   resetUserPassword,
   runDailyJobNow,
   saveAppSettings,
+  setUserActive,
   setUserRole,
-  toggleUserActive,
   unlockAccount,
 } from "@/app/actions/admin";
 import { accountLockState } from "@/lib/auth/rate-limit";
@@ -111,8 +111,9 @@ export default async function AdminPage({ searchParams }: Props) {
                       </td>
                       <td>
                         <div className="flex flex-wrap gap-1">
-                          <form action={toggleUserActive}>
+                          <form action={setUserActive}>
                             <input type="hidden" name="userId" value={user.id} />
+                            <input type="hidden" name="on" value={user.isActive ? "" : "1"} />
                             <button type="submit" className="btn-secondary btn-sm">
                               {user.isActive ? "Disable" : "Enable"}
                             </button>

@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { StagedRow } from "@prisma/client";
 import type { ReactNode } from "react";
 import { updateStagedRow } from "@/app/actions/imports";
+import { SlowButton } from "@/components/slow-button";
 import { STATUS_LABELS, formatDate, formatDateTime } from "@/components/ui";
 import type { FieldChange } from "@/lib/audit";
 import { CANONICAL_FIELDS, STATEFUL_FIELDS } from "@/lib/canonical-fields";
@@ -30,10 +31,18 @@ export function readCanonical(row: StagedRow): StagedCanonical {
   return row.canonical as unknown as StagedCanonical;
 }
 
+/**
+ * The key of a form about a row, so that saving a decision draws a new one. While the form
+ * that was sent is still there, the router empties the page and fetches it a second time.
+ */
+const decided = ({ skip, createPerson, decidedPersonId, applyStatus }: StagedRow) =>
+  [skip, createPerson, decidedPersonId, applyStatus].join();
+
 /** One button that records one decision about one row. */
 export function Decide({
   row,
   action,
+  on,
   context,
   className = "btn-secondary btn-sm",
   button,
@@ -41,6 +50,8 @@ export function Decide({
 }: {
   row: StagedRow;
   action: string;
+  /** For one that is pressed again to undo it: what this press is for. */
+  on?: boolean;
   context: PreviewContext;
   className?: string;
   /** Used instead of an ordinary button. */
@@ -48,14 +59,15 @@ export function Decide({
   children?: ReactNode;
 }) {
   return (
-    <form action={updateStagedRow}>
+    <form key={decided(row)} action={updateStagedRow}>
       <input type="hidden" name="rowId" value={row.id} />
       <input type="hidden" name="action" value={action} />
       <input type="hidden" name="view" value={context.view} />
+      {on === undefined ? null : <input type="hidden" name="on" value={on ? "1" : ""} />}
       {button ?? (
-        <button type="submit" className={className}>
+        <SlowButton name="" className={className}>
           {children}
-        </button>
+        </SlowButton>
       )}
     </form>
   );
@@ -67,18 +79,19 @@ export function Decide({
  */
 export function RemoveTick({ on }: { on: boolean }) {
   return (
-    <button
-      type="submit"
+    <SlowButton
+      name=""
       role="checkbox"
       aria-checked={on}
       className={`whitespace-nowrap ${on ? "btn-danger btn-sm" : "btn-secondary btn-sm"}`}
     >
       <span aria-hidden>{on ? "☑" : "☐"}</span> Mark as Removed
-    </button>
+    </SlowButton>
   );
 }
 
-const QUIET = "text-[11px] text-slate-500 underline-offset-2 hover:text-slate-900 hover:underline";
+const QUIET =
+  "text-[11px] text-slate-500 underline-offset-2 hover:text-slate-900 hover:underline disabled:opacity-50";
 
 /** Where the account is in the file, which can be more than one place. */
 export function RowCell({ row }: { row: StagedRow }) {
@@ -313,7 +326,7 @@ export function PersonCell({ row, context }: { row: StagedRow; context: PreviewC
       ) : null}
       {editable ? (
         <div className="flex flex-wrap items-start gap-1">
-          <form action={updateStagedRow} className="flex items-center gap-1">
+          <form key={decided(row)} action={updateStagedRow} className="flex items-center gap-1">
             <input type="hidden" name="rowId" value={row.id} />
             <input type="hidden" name="action" value="setPerson" />
             <input type="hidden" name="view" value={context.view} />
@@ -325,9 +338,9 @@ export function PersonCell({ row, context }: { row: StagedRow; context: PreviewC
               placeholder="Link to…"
               className="input h-7 w-44 px-2 py-0 text-xs"
             />
-            <button type="submit" className="btn-secondary btn-sm">
+            <SlowButton name="" className="btn-secondary btn-sm">
               Link
-            </button>
+            </SlowButton>
           </form>
           {canCreate ? (
             <Decide row={row} action="createPerson" context={context}>
@@ -360,7 +373,7 @@ export function SkipCell({ row, context }: { row: StagedRow; context: PreviewCon
   if (!context.editable) return row.skip ? <td className="text-xs text-slate-500">Skipped</td> : <td />;
   return (
     <td>
-      <Decide row={row} action="toggleSkip" context={context}>
+      <Decide row={row} action="skip" on={!row.skip} context={context}>
         {row.skip ? "Include" : "Skip"}
       </Decide>
     </td>

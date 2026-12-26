@@ -4,7 +4,6 @@ import {
   commitStagedBatch,
   inspectUpload,
   stageUpload,
-  toggleMissing,
   updateStagedRow,
 } from "@/app/actions/imports";
 import { commitImport } from "@/lib/import/commit";
@@ -81,7 +80,8 @@ describe("one decision", () => {
     const { id: rowId } = await rowFor(batchId, "u:a");
     const url = await press(updateStagedRow, {
       rowId,
-      action: "toggleSkip",
+      action: "skip",
+      on: "1",
       view: "new=3&changed=2&problem=Send+money&gone=-1&evil=https://x.example",
     });
     expect(url).toBe(`/import/${batchId}?new=3&changed=2`);
@@ -96,7 +96,7 @@ describe("one decision", () => {
     let pressed: Promise<string | null>;
     await prisma.$transaction(async (tx) => {
       await tx.importBatch.update({ where: { id: batchId }, data: { status: "COMMITTED" } });
-      pressed = press(updateStagedRow, { rowId, action: "toggleSkip" });
+      pressed = press(updateStagedRow, { rowId, action: "skip", on: "1" });
       await new Promise((resolve) => setTimeout(resolve, 200));
     });
     expect(await pressed!).toBe(`/import/${batchId}?problem=not-staged`);
@@ -109,7 +109,7 @@ describe("one decision", () => {
     const row = await rowFor(batchId, "u:a");
     await commitImport({ batchId, user: TEST_USER });
 
-    await press(updateStagedRow, { rowId: row.id, action: "toggleSkip" });
+    await press(updateStagedRow, { rowId: row.id, action: "skip", on: "1" });
     await press(bulkStagedDecision, { batchId, action: "createAll", section: "new" });
     expect(await rowFor(batchId, "u:a")).toEqual(row);
   });
@@ -181,17 +181,6 @@ describe("one decision about many", () => {
 
     // Commit still refuses, and says so in a way a crafted link cannot reword.
     expect(await press(commitStagedBatch, { batchId })).toBe(`/import/${batchId}?problem=undecided`);
-  });
-
-  it("ticks and unticks one missing account", async () => {
-    const vendor = await makeVendor();
-    await commitImport({ batchId: await stage(vendor.id, "a,,Ann,User,Active,", "b,,Bob,User,Active,"), user: TEST_USER });
-    const batchId = await stage(vendor.id, "a,,Ann,User,Active,");
-    const { id: candidateId } = await prisma.disappearedCandidate.findFirstOrThrow({ where: { batchId } });
-    for (const expected of [true, false]) {
-      await press(toggleMissing, { candidateId });
-      expect((await prisma.disappearedCandidate.findFirstOrThrow({ where: { batchId } })).confirmRemove).toBe(expected);
-    }
   });
 });
 

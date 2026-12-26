@@ -21,6 +21,7 @@ import {
 } from "@/lib/edits";
 import { stageImport } from "@/lib/import/stage";
 import { openLeaverCase } from "@/lib/leaver";
+import { REVIEW_FIELDS, shownInReview } from "@/lib/review-challenges";
 import { getSettings, SETTINGS_FIELDS } from "@/lib/settings";
 import { loadStaffList, planStaffList } from "@/lib/staff/check";
 import { toDay } from "@/lib/staff/read";
@@ -60,7 +61,7 @@ const STAFF_LIST = {
 const ACTIONS: Record<string, Try> = {
   createAppUser: { action: admin.createAppUser, who: "admin", fields: () => ({ email: "new@wosg.example", fullName: "New", role: "ADMIN", password: PASSWORD }) },
   setUserRole: { action: admin.setUserRole, who: "admin", fields: ({ user }) => ({ userId: user, role: "ADMIN" }) },
-  toggleUserActive: { action: admin.toggleUserActive, who: "admin", fields: ({ user }) => ({ userId: user }) },
+  setUserActive: { action: admin.setUserActive, who: "admin", fields: ({ user }) => ({ userId: user }) },
   resetUserPassword: { action: admin.resetUserPassword, who: "admin", fields: ({ user }) => ({ userId: user, password: PASSWORD }) },
   unlockAccount: { action: admin.unlockAccount, who: "admin", fields: ({ user }) => ({ userId: user }) },
   saveAppSettings: { action: admin.saveAppSettings, who: "admin", fields: ({ seen }) => ({ seen: seen.settings, dormantMonths: "3" }) },
@@ -68,9 +69,9 @@ const ACTIONS: Record<string, Try> = {
 
   inspectUpload: { action: (form) => imports.inspectUpload({}, form), who: "vendor", fields: ({ vendorId }) => ({ vendorId, pasted: CSV_V1 }) },
   stageUpload: { action: (form) => imports.stageUpload({}, form), who: "vendor", fields: ({ vendorId }) => ({ vendorId, text: CSV_V1, mapping: JSON.stringify(STANDARD_MAPPING) }) },
-  updateStagedRow: { action: imports.updateStagedRow, who: "vendor", fields: ({ row }) => ({ rowId: row, action: "toggleSkip" }) },
+  updateStagedRow: { action: imports.updateStagedRow, who: "vendor", fields: ({ row }) => ({ rowId: row, action: "skip", on: "1" }) },
   bulkStagedDecision: { action: imports.bulkStagedDecision, who: "vendor", fields: ({ batchId }) => ({ batchId, action: "confirmAllRemovals" }) },
-  toggleMissing: { action: imports.toggleMissing, who: "vendor", fields: ({ missing }) => ({ candidateId: missing }) },
+  removeMissing: { action: imports.removeMissing, who: "vendor", fields: ({ missing }) => ({ candidateId: missing, on: "1" }) },
   commitStagedBatch: { action: imports.commitStagedBatch, who: "vendor", fields: ({ batchId }) => ({ batchId }) },
   discardStagedBatch: { action: imports.discardStagedBatch, who: "vendor", fields: ({ batchId }) => ({ batchId }) },
 
@@ -104,8 +105,8 @@ const ACTIONS: Record<string, Try> = {
   createVendor: { action: vendors.createVendor, who: "admin", fields: () => ({ name: "New vendor" }) },
   updateVendor: { action: vendors.updateVendor, who: "vendor", fields: ({ vendorId, seen }) => ({ id: vendorId, seen: seen.vendor, name: "Theirs", notes: "changed" }) },
   createInstance: { action: vendors.createInstance, who: "vendor", fields: ({ vendorId }) => ({ vendorId, name: "EU" }) },
-  archiveInstance: { action: vendors.archiveInstance, who: "vendor", fields: ({ instance }) => ({ instanceId: instance }) },
-  archiveVendor: { action: vendors.archiveVendor, who: "admin", fields: ({ vendorId }) => ({ id: vendorId }) },
+  archiveInstance: { action: vendors.archiveInstance, who: "vendor", fields: ({ instance }) => ({ instanceId: instance, on: "1" }) },
+  archiveVendor: { action: vendors.archiveVendor, who: "admin", fields: ({ vendorId }) => ({ id: vendorId, on: "1" }) },
   deleteColumnMapping: { action: vendors.deleteColumnMapping, who: "vendor", fields: ({ mapping }) => ({ mappingId: mapping }) },
 };
 
@@ -140,7 +141,9 @@ async function estate() {
   });
   if (!list.ok) throw new Error(list.errors.join());
   const check = await planStaffList(await prisma.staffListCheck.findUniqueOrThrow({ where: { id: list.checkId } }));
-  const account = await prisma.accessRecord.update({ where: { id }, data: { flags: ["not worked out yet"] } });
+  const account = await prisma.accessRecord.update({
+    where: { id }, data: { flags: ["not worked out yet"] }, include: { person: true },
+  });
   const details = await prisma.person.findUniqueOrThrow({ where: { id: staff } });
 
   return {
@@ -152,7 +155,7 @@ async function estate() {
       leaver: fingerprint(details, LEAVER_FIELDS),
       settings: fingerprint(await getSettings(), SETTINGS_FIELDS),
       line: fingerprint(shownAnswer("PENDING", "", account), ANSWER_FIELDS),
-      item: fingerprint(shownAnswer(null, "", account), ANSWER_FIELDS),
+      item: fingerprint(shownInReview({ ...item, accessRecord: account }, { status: "OPEN" }), REVIEW_FIELDS),
       vendor: fingerprint(await prisma.vendor.findUniqueOrThrow({ where: { id: vendorId } }), VENDOR_FIELDS),
     },
     item: item.id,

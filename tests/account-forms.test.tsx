@@ -1,7 +1,7 @@
 import type { AccessRecord, AppRole } from "@prisma/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveAppSettings } from "@/app/actions/admin";
+import { saveAppSettings, setUserActive } from "@/app/actions/admin";
 import { startLeaverCase } from "@/app/actions/leavers";
 import { mergePeople, updatePerson } from "@/app/actions/people";
 import {
@@ -11,7 +11,7 @@ import {
   markRecordRemoved,
   updateRecord,
 } from "@/app/actions/records";
-import { updateVendor } from "@/app/actions/vendors";
+import { archiveInstance, archiveVendor, updateVendor } from "@/app/actions/vendors";
 import AdminPage from "@/app/admin/page";
 import { GET as leaverExport } from "@/app/api/export/leaver/route";
 import StartLeaverPage from "@/app/people/[id]/leaver/page";
@@ -256,6 +256,29 @@ describe("a page that was opened before something changed", () => {
     expect(await press(updateVendor, { ...open, notes: "Ask for Sam" })).toBe(`/vendors/${id}${CHANGED}`);
     expect(await vendor()).toMatchObject({ exposesLastLogin: false, notes: "" });
   });
+});
+
+it("archives or switches off once, even with a double click, and can be told to undo it", async () => {
+  const { id } = await makeVendor();
+  const { id: instanceId } = await prisma.vendorInstance.create({ data: { vendorId: id, name: "UK" } });
+  const { id: userId } = await prisma.appUser.create({
+    data: { email: "a@wosg.example", fullName: "A", role: "AUDITOR", passwordHash: "x" },
+  });
+  const form = (about: string) => `value="${about}"/><input type="hidden" name="on"`;
+  for (const done of [true, false]) {
+    const html =
+      renderToStaticMarkup(await VendorPage({ params: Promise.resolve({ id }), searchParams: Promise.resolve({}) })) +
+      renderToStaticMarkup(await AdminPage({ searchParams: Promise.resolve({}) }));
+    for (const [action, about] of [[archiveVendor, id], [archiveInstance, instanceId], [setUserActive, userId]] as const) {
+      // Both halves of it send what the page said when it was pressed.
+      for (let i = 0; i < 2; i++) await press(action, asShown(html, form(about)));
+    }
+    expect([
+      (await prisma.vendor.findUniqueOrThrow({ where: { id } })).isArchived,
+      (await prisma.vendorInstance.findUniqueOrThrow({ where: { id: instanceId } })).isArchived,
+      !(await prisma.appUser.findUniqueOrThrow({ where: { id: userId } })).isActive,
+    ]).toEqual([done, done, done]);
+  }
 });
 
 it("lets a vendor owner save their own vendor's settings, but not its name or who owns it", async () => {

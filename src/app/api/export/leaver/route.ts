@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { currentUser } from "@/lib/auth/guards";
 import { buildLeaverReport, type LeaverReportLine } from "@/lib/leaver";
-import { exportFilename, exportResponse, toCsv, toXlsx, type ExportColumn } from "@/lib/export";
+import { exportResponse, type ExportColumn } from "@/lib/export";
 import { formatDateTime } from "@/components/ui";
 
 /**
@@ -34,17 +34,10 @@ export async function GET(request: NextRequest) {
   const caseId = url.searchParams.get("caseId");
   if (!caseId) return new Response("caseId is required", { status: 400 });
 
-  const format = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
   const report = await buildLeaverReport(caseId);
-  const filename = exportFilename(`leaver-report-${report.person.fullName}`, format);
-
-  if (format === "xlsx") {
-    return exportResponse(await toXlsx(report.lines, COLUMNS, "Leaver report"), filename, "xlsx");
-  }
-
-  // The CSV carries a short header block so the file stands alone as evidence.
   const { person } = report;
-  const header = [
+  // A short block above the list, so that the file stands alone as evidence.
+  const above = [
     ["Leaver report", person.fullName],
     ["Email", person.primaryEmail],
     ["Department", person.department],
@@ -57,5 +50,12 @@ export async function GET(request: NextRequest) {
     ["Outstanding", report.outstanding],
     [],
   ];
-  return exportResponse(toCsv(report.lines, COLUMNS, header), filename, "csv");
+  return exportResponse({
+    name: `leaver-report-${person.fullName}`,
+    format: url.searchParams.get("format"),
+    sheet: "Leaver report",
+    columns: COLUMNS,
+    rows: [report.lines],
+    above,
+  });
 }

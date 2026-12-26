@@ -504,6 +504,9 @@ model ReviewItem {
   notes          String         @default("")
   /// Snapshot of the challenge prompts shown at review time.
   challenges     String[]       @default([])
+  /// The account as the reviewer was shown it, since it can change afterwards.
+  /// Empty if nobody has answered, or did before this was kept.
+  asReviewed     Json?
   reviewedAt     DateTime?
 
   cycle        ReviewCycle  @relation(fields: [cycleId], references: [id], onDelete: Cascade)

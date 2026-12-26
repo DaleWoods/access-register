@@ -443,7 +443,10 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     roles: ["Admin", "Vendor owner"],
     paragraphs: [
       "An admin opens a cycle with a due date. Every live account is pulled in and assigned to its vendor's owner. Each reviewer records keep, downgrade or remove against their accounts, with notes.",
-      "Progress is tracked per vendor and overall. Closing the cycle produces the exportable audit record.",
+      "Accounts still to review come first, 50 to a page, and those already answered are listed below them, the latest first. Recording an answer moves the account down there, and the next one takes its place. There is no need to wait while an answer is being saved: go on to the next. Progress is shown for each vendor: press a vendor's name to see only its accounts.",
+      "An answer is about what the page showed. If somebody else has answered since, or anything shown about the account has changed, such as its permission level or who holds it, the answer is not saved. The account is then at the top of the page as it is now, to be answered again.",
+      "When every account has an answer, an admin closes the cycle. It can be closed earlier, by ticking the box that says how many accounts have not been reviewed. Once it is closed, answers cannot be added or changed.",
+      "Export CSV or Export Excel, at the top of the review, gives the record an auditor will ask for: every account, what was worth asking about it, the decision and notes, and who decided and when. The person, role, permission level, account status, last login and justification are the ones the reviewer was shown, even if the account has changed since. What its status is now is in the last column. Accounts nobody reviewed are in it too, marked as not reviewed, and with those details as they were when the file was made: Details as of says which it is. If only one vendor is showing, only that one is exported, and a vendor owner gets only their own vendors.",
     ],
     points: [
       {
@@ -480,8 +483,8 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     covers: [],
     roles: ["Admin", "Vendor owner", "Auditor"],
     paragraphs: [
-      "Any view can be exported as CSV or as a real Excel workbook, including by an auditor. Exports honour the filters and sort you have applied, so what you download is what you were looking at.",
-      "The register export spells out “N/A - not exposed” in full rather than leaving a blank cell, and writes “Never” or “Does not expire” where the vendor says there is no such date, so the distinctions survive into a spreadsheet. A person's footprint and a leaver report can be exported from their own screens, and the leaver report carries a header block naming the person, their manager and the case dates so the file stands alone as evidence.",
+      "Any view can be exported as CSV or as a real Excel workbook, including by an auditor. Exports honour the filters and sort you have applied, so what you download is what you were looking at. All of it is in the file, however long the list is, and not only the page on screen.",
+      "The register export spells out “N/A - not exposed” in full rather than leaving a blank cell, and writes “Never” or “Does not expire” where the vendor says there is no such date, so the distinctions survive into a spreadsheet. A person's footprint, a leaver report and a review can be exported from their own screens. The last two start with a block that says what they are, so the file stands alone as evidence: for a leaver, the person, their manager and the case dates, and for a review, its dates, which vendors are in the file and how many of their accounts were reviewed.",
     ],
   },
   {
@@ -510,7 +513,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       },
       {
         term: "Vendor owner aggregate access",
-        body: "Whether vendor owners see totals for every vendor under Assurance on the dashboard, or only for their own.",
+        body: "Whether vendor owners see totals for every vendor, under Assurance on the dashboard and in how far reviews have got, or only for their own.",
       },
       {
         term: "Review \"due soon\" window",

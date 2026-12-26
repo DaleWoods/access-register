@@ -224,7 +224,7 @@ describe("a page that was opened before somebody else answered", () => {
     await press(closeReviewCycle, { cycleId });
 
     expect(await press(saveLeaverAction, { ...line, action: "PENDING" })).toContain("problem=changed");
-    expect(await press(recordReviewOutcome, { ...item, outcome: "REMOVE" })).toContain("problem=changed");
+    expect(await press(recordReviewOutcome, { ...item, outcome: "REMOVE" })).toContain("problem=closed");
     expect(await prisma.leaverAction.findFirstOrThrow({ where: { caseId } })).toMatchObject({ action: "RETAINED" });
     expect(await prisma.reviewItem.findFirstOrThrow({ where: { cycleId } })).toMatchObject({ outcome: "KEEP" });
     expect((await account(id)).accountStatus).toBe("ACTIVE");
@@ -234,11 +234,12 @@ describe("a page that was opened before somebody else answered", () => {
     const { id: personId } = await makePerson();
     const { id } = await makeAccount({ personId });
     const [caseId, cycleId] = [await openCase(personId), await openCycle()];
-    const [line, item] = [await onChecklist(caseId, id), await inReview(cycleId, id)];
+    const line = await onChecklist(caseId, id);
     for (const _press of [1, 2]) {
       expect(await press(saveLeaverAction, { ...line, action: "REMOVED" })).toBe(`/leavers/${caseId}`);
     }
     await answerLeaver(caseId, id, "PENDING");
+    const item = await inReview(cycleId, id);
     for (const _press of [1, 2]) {
       expect(await press(recordReviewOutcome, { ...item, outcome: "REMOVE" })).toBe(`/reviews/${cycleId}`);
     }

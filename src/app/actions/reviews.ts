@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ReviewCycleType, ReviewOutcome } from "@prisma/client";
-import { inParts, prisma } from "@/lib/db";
+import { partsOf, prisma } from "@/lib/db";
 import { requireAdmin, requireWriter, toActor } from "@/lib/auth/guards";
 import { canEditVendor } from "@/lib/auth/policy";
 import {
@@ -13,10 +13,12 @@ import {
   recordEvent,
   type AuditContext,
 } from "@/lib/audit";
-import { ANSWER_FIELDS, isOutOfDate, shownAnswer } from "@/lib/edits";
+import { isOutOfDate } from "@/lib/edits";
 import { flagNewLeavers, refreshFlagsForRecords } from "@/lib/flags";
+import { REVIEW_LISTS } from "@/lib/list-queries";
 import { followAnswer } from "@/lib/removal";
-import { challengesFor, challengesOn } from "@/lib/review-challenges";
+import { REVIEW_FIELDS, challengesFor, shownInReview } from "@/lib/review-challenges";
+import { pathAfter } from "@/lib/section-pages";
 
 /**
  * Review cycles. An admin opens a cycle; every live account becomes a
@@ -40,13 +42,6 @@ export async function openReviewCycle(formData: FormData): Promise<void> {
 
   // What each account is asked about is kept with the review, so it has to be right now.
   await flagNewLeavers();
-
-  // Everything still live is in scope. Removed accounts need no review.
-  const records = await prisma.accessRecord.findMany({
-    where: { accountStatus: { not: "REMOVED" }, vendor: { isArchived: false } },
-    include: { vendor: { select: { ownerUserId: true } } },
-  });
-
   const cycle = await prisma.$transaction(async (tx) => {
     const created = await tx.reviewCycle.create({
       data: {
@@ -57,8 +52,14 @@ export async function openReviewCycle(formData: FormData): Promise<void> {
       },
     });
 
-    await inParts(records, (part) =>
-      tx.reviewItem.createMany({
+    // Everything still live is in scope. Removed accounts need no review.
+    const live = await tx.accessRecord.findMany({
+      where: { accountStatus: { not: "REMOVED" }, vendor: { isArchived: false } },
+      select: { id: true },
+    });
+    const include = { vendor: { select: { ownerUserId: true } } };
+    for await (const part of partsOf(live, (where) => tx.accessRecord.findMany({ where, include }))) {
+      await tx.reviewItem.createMany({
         data: part.map((record) => ({
           cycleId: created.id,
           accessRecordId: record.id,
@@ -66,15 +67,15 @@ export async function openReviewCycle(formData: FormData): Promise<void> {
           reviewerUserId: record.vendor.ownerUserId,
           challenges: challengesFor(record),
         })),
-      }),
-    );
+      });
+    }
 
     await recordCreate({
       db: tx,
       entityType: "ReviewCycle",
       entityId: created.id,
       context,
-      summary: `review cycle "${name}" opened covering ${records.length} account(s)`,
+      summary: `review cycle "${name}" opened covering ${live.length} account(s)`,
     });
     return created;
   });
@@ -101,17 +102,20 @@ export async function recordReviewOutcome(formData: FormData): Promise<void> {
 
   const { id } = accessRecord;
   const now = new Date();
+  const back = (lists: readonly string[], problem?: { code: string; row: string }) =>
+    pathAfter(`/reviews/${cycle.id}`, lists, formData, problem, ["vendor"]);
 
-  const saved = await prisma.$transaction(async (tx) => {
-    // Written to first, unchanged, so that nothing about it can change meanwhile.
-    const account = await tx.accessRecord.update({ where: { id }, data: { id } });
-    const before = await tx.reviewItem.findUniqueOrThrow({ where: { id: itemId }, include: { cycle: true } });
-    // The page can be from before somebody else answered, or before the cycle was closed.
-    const shown = shownAnswer(before.outcome, before.notes, account);
+  const { problem, before } = await prisma.$transaction(async (tx) => {
+    // Written to first, unchanged, so that nothing about it can change meanwhile. The same
+    // goes for the review: it cannot be closed now without counting this answer.
+    const account = await tx.accessRecord.update({ where: { id }, data: { id }, include: { person: true } });
+    const review = await tx.reviewCycle.update({ where: { id: cycle.id }, data: { id: cycle.id } });
+    const before = await tx.reviewItem.findUniqueOrThrow({ where: { id: itemId } });
+    // The page can be from before it was closed, somebody else answered, or the account changed.
+    if (review.status === "CLOSED") return { problem: "closed", before };
+    const shown = shownInReview({ ...before, accessRecord: account }, review);
     const after = { answer: outcome, note: notes, ...(outcome === "REMOVE" ? { removed: true } : {}) };
-    if (before.cycle.status === "CLOSED" || isOutOfDate(formData.get("seen"), shown, after, ANSWER_FIELDS)) {
-      return false;
-    }
+    if (isOutOfDate(formData.get("seen"), shown, after, REVIEW_FIELDS)) return { problem: "changed", before };
 
     await tx.reviewItem.update({
       where: { id: itemId },
@@ -120,7 +124,8 @@ export async function recordReviewOutcome(formData: FormData): Promise<void> {
         notes,
         reviewerUserId: user.id,
         reviewedAt: now,
-        challenges: challengesOn({ ...before, accessRecord: account }, before.cycle),
+        challenges: shown.challenges,
+        asReviewed: shown.details,
       },
     });
 
@@ -145,13 +150,14 @@ export async function recordReviewOutcome(formData: FormData): Promise<void> {
       field: "review_outcome",
       newValue: `${cycle.name}: ${outcome}${notes ? ` — ${notes}` : ""}`,
     });
-    return true;
+    return { before };
   });
-  if (!saved) redirect(`/reviews/${cycle.id}?problem=changed&at=${encodeURIComponent(itemId)}`);
+  if (problem) redirect(back(REVIEW_LISTS, { code: problem, row: itemId }));
 
   await refreshFlagsForRecords([id]);
   revalidatePath(`/reviews/${cycle.id}`);
-  redirect(`/reviews/${cycle.id}`);
+  // The latest answer comes first, so a changed one has moved to the first page.
+  redirect(back(before.outcome ? ["todo"] : REVIEW_LISTS));
 }
 
 export async function closeReviewCycle(formData: FormData): Promise<void> {
@@ -159,26 +165,27 @@ export async function closeReviewCycle(formData: FormData): Promise<void> {
   const context = contextFor(admin);
   const cycleId = String(formData.get("cycleId") ?? "");
 
-  const outstanding = await prisma.reviewItem.count({
-    where: { cycleId, outcome: null },
-  });
-  const force = formData.get("force") === "1";
-  if (outstanding > 0 && !force) {
-    throw new Error(`${outstanding} account(s) have not been reviewed yet`);
-  }
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.reviewCycle.updateMany({
+      where: { id: cycleId, status: "OPEN" },
+      data: { status: "CLOSED", closedAt: new Date() },
+    });
+    if (!count) return;
 
-  await prisma.reviewCycle.update({
-    where: { id: cycleId },
-    data: { status: "CLOSED", closedAt: new Date() },
-  });
-  await recordEvent({
-    entityType: "ReviewCycle",
-    entityId: cycleId,
-    context,
-    newValue:
-      outstanding > 0
-        ? `cycle closed with ${outstanding} account(s) unreviewed`
-        : "cycle closed with every account reviewed",
+    const outstanding = await tx.reviewItem.count({ where: { cycleId, outcome: null } });
+    if (outstanding > 0 && formData.get("force") !== "1") {
+      throw new Error(`${outstanding} account(s) have not been reviewed yet`);
+    }
+    await recordEvent({
+      db: tx,
+      entityType: "ReviewCycle",
+      entityId: cycleId,
+      context,
+      newValue:
+        outstanding > 0
+          ? `cycle closed with ${outstanding} account(s) unreviewed`
+          : "cycle closed with every account reviewed",
+    });
   });
 
   revalidatePath(`/reviews/${cycleId}`);
