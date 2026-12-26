@@ -8,14 +8,17 @@ import { canEditVendor, canViewVendor } from "@/lib/auth/policy";
 import {
   Alert,
   Card,
-  EmptyState,
   PageHeader,
+  Refusal,
   STATUS_LABELS,
   Stat,
   StatusBadge,
   formatDate,
   formatDateTime,
 } from "@/components/ui";
+import { KeepPlace } from "@/components/keep-place";
+import { Panel, SectionPager } from "@/components/panel";
+import { SlowButton } from "@/components/slow-button";
 import {
   bulkStagedDecision,
   commitStagedBatch,
@@ -30,12 +33,11 @@ import {
   inSection,
   readView,
   stillUnmatched,
-  viewQuery,
-  type PreviewView,
   type Section,
 } from "@/lib/import/preview";
 import { IMPORT_READER, type HowRead, type StageSummary } from "@/lib/import/stage";
 import { removalsFor, usedSinceRemoval } from "@/lib/import/still-listed";
+import { pagesQuery } from "@/lib/section-pages";
 import {
   AccountCell,
   ChangeList,
@@ -49,7 +51,6 @@ import {
   readCanonical,
   type PreviewContext,
 } from "./diff-rows";
-import { KeepPlace } from "./keep-place";
 
 export const dynamic = "force-dynamic";
 
@@ -81,7 +82,6 @@ export default async function ImportPreviewPage({
   const { batchId } = await params;
   const query = await searchParams;
   const param = (key: string) => (typeof query[key] === "string" ? (query[key] as string) : null);
-  const view = readView(param);
   const user = await requireUser();
 
   const batch = await prisma.importBatch.findUnique({
@@ -141,6 +141,10 @@ export default async function ImportPreviewPage({
     staged && unchanged > 0 && !gone && !summary.noLongerListed && !Object.values(toLookAt).some(Boolean);
 
   // --- The page of each section that is showing ------------------------------
+  const view = readView(param, {
+    rowsIn: (section) => (section === "gone" ? gone : total[section]),
+    size: PAGE_SIZE,
+  });
   const rowsOf = (section: Section) =>
     prisma.stagedRow.findMany({
       where: inSection(batchId, section),
@@ -199,7 +203,7 @@ export default async function ImportPreviewPage({
   const problem = param("problem") ?? "";
   const context: PreviewContext = {
     editable,
-    view: viewQuery(view),
+    view: pagesQuery(view),
     people: new Map(named.map((p) => [p.id, p])),
     unknownPersonRow: problem === "person" ? param("at") : null,
   };
@@ -234,9 +238,17 @@ export default async function ImportPreviewPage({
       </div>
     );
   };
-  const pager = (section: Section, of: number) => (
-    <Pager section={section} total={of} view={view} batchId={batch.id} />
-  );
+  const pager = (section: Section, of: number) => {
+    const anchor = { still: "still-listed", invalid: "unread" }[section as string] ?? section;
+    return (
+      <SectionPager
+        page={view[section]}
+        total={of}
+        size={PAGE_SIZE}
+        href={(page) => `/import/${batch.id}?${pagesQuery({ ...view, [section]: page })}#${anchor}`}
+      />
+    );
+  };
   const removalText = (ticked: boolean) => (
     <span className="text-xs text-slate-500">
       {batch.status === "COMMITTED"
@@ -267,10 +279,9 @@ export default async function ImportPreviewPage({
         }
       />
       {everyone.length ? <PeopleList people={everyone} /> : null}
+      {Object.hasOwn(PROBLEMS, problem) ? <Refusal>{PROBLEMS[problem]}</Refusal> : null}
 
       <div className="mb-4 space-y-3">
-        {Object.hasOwn(PROBLEMS, problem) ? <Alert tone="error">{PROBLEMS[problem]}</Alert> : null}
-
         {batch.status === "COMMITTED" ? (
           <Alert tone="success" title="Committed">
             Applied {formatDateTime(batch.importedAt)}
@@ -689,9 +700,9 @@ export default async function ImportPreviewPage({
               {editable ? (
                 <form action={commitStagedBatch}>
                   {batchFields}
-                  <button type="submit" className="btn-primary" disabled={unanswered > 0}>
+                  <SlowButton working="Committing…" className="btn-primary" disabled={unanswered > 0}>
                     Commit this import
-                  </button>
+                  </SlowButton>
                 </form>
               ) : null}
               <form action={discardStagedBatch}>
@@ -716,96 +727,6 @@ async function together<T extends Record<string, PromiseLike<unknown>>>(
     Object.entries(queries).map(async ([key, query]) => [key, await query] as const),
   );
   return Object.fromEntries(results) as { [K in keyof T]: Awaited<T[K]> };
-}
-
-function Panel({
-  id,
-  title,
-  note,
-  tone,
-  actions,
-  head,
-  footer,
-  empty,
-  children,
-}: {
-  id: string;
-  title: string;
-  note?: string;
-  tone?: "red" | "amber";
-  actions?: ReactNode;
-  head: ReactNode;
-  footer?: ReactNode;
-  empty?: string;
-  children: ReactNode;
-}) {
-  const blank = Array.isArray(children) && children.length === 0;
-  return (
-    <div id={id} className="mb-4 scroll-mt-24">
-      <Card title={title} actions={actions} className={`overflow-hidden ${tone === "red" ? "border-red-300" : ""}`}>
-        {note ? (
-          <p
-            className={`border-b px-5 py-2 text-xs ${
-              tone === "red" ? "border-red-200 bg-red-50 text-red-900" : "border-slate-200 bg-amber-50 text-amber-900"
-            }`}
-          >
-            {note}
-          </p>
-        ) : null}
-        {blank && empty ? (
-          <EmptyState>{empty}</EmptyState>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="table">
-              <thead>
-                <tr>{head}</tr>
-              </thead>
-              <tbody>{children}</tbody>
-            </table>
-          </div>
-        )}
-        {footer}
-      </Card>
-    </div>
-  );
-}
-
-function Pager({
-  section,
-  total,
-  view,
-  batchId,
-}: {
-  section: Section;
-  total: number;
-  view: PreviewView;
-  batchId: string;
-}) {
-  const pages = Math.ceil(total / PAGE_SIZE);
-  if (pages <= 1) return null;
-  const page = view[section];
-  const anchor = { still: "still-listed", invalid: "unread" }[section as string] ?? section;
-  const to = (target: number) =>
-    `/import/${batchId}?${viewQuery({ ...view, [section]: target })}#${anchor}`;
-  return (
-    <div className="flex items-center justify-between gap-3 px-5 py-3 text-xs text-slate-600">
-      <span>
-        {Math.min((page - 1) * PAGE_SIZE + 1, total)}–{Math.min(page * PAGE_SIZE, total)} of {total}
-      </span>
-      <span className="flex gap-2">
-        {page > 1 ? (
-          <Link href={to(page - 1)} className="btn-secondary btn-sm">
-            Previous
-          </Link>
-        ) : null}
-        {page < pages ? (
-          <Link href={to(page + 1)} className="btn-secondary btn-sm">
-            Next
-          </Link>
-        ) : null}
-      </span>
-    </div>
-  );
 }
 
 /** How each column was understood, kept with the batch so it can be checked later. */

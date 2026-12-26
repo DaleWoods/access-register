@@ -22,6 +22,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reviewDueSoonDays: 7,
 };
 
+/** Every one of them is a box on the same form. */
+export const SETTINGS_FIELDS = Object.keys(DEFAULT_SETTINGS);
+
 const SETTINGS_KEY = "app";
 
 export async function getSettings(): Promise<AppSettings> {

@@ -507,6 +507,22 @@ describe("tables", () => {
     expect(parseTable(",,,\n,,,\n").errors[0]).toContain("empty");
   });
 
+  it("does not take the first account for the headings when there are none", () => {
+    for (const text of [
+      "Ann Lee,ann@wosg.example,Active\nBob Ray,bob@wosg.example,Leaver",
+      "\nann@wosg.example\nbob@wosg.example",
+    ]) {
+      const { errors, rows } = parseTable(text);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(/^Row [12] has “ann@wosg\.example” in it, so it is not the headings\./);
+      expect(rows).toEqual([]);
+    }
+    // An address in a title, or as part of a heading, is neither here nor there.
+    const titled = parseTable("Exported by admin@wosg.example\nName,Email (such as ann@wosg.example)\nAnn Lee,ann@wosg.example");
+    expect(titled.errors).toEqual([]);
+    expect(titled.rows).toHaveLength(1);
+  });
+
   it("keeps two columns with one heading apart", () => {
     const table = parseTable("user,Status,Status\na,Active,Paid\n");
     expect(table.headers).toEqual(["user", "Status", "Status (2)"]);

@@ -10,6 +10,7 @@ import {
   type ExportColumn,
 } from "@/lib/export";
 import { formatDateTime } from "@/components/ui";
+import { employmentOf, flagNewLeavers } from "@/lib/flags";
 
 /**
  * One person's entire access footprint across every vendor — the cross-vendor
@@ -31,7 +32,7 @@ async function load(personId: string) {
 const COLUMNS: ExportColumn<Row>[] = [
   { header: "Person", value: (r) => r.person?.fullName ?? "" },
   { header: "Person email", value: (r) => r.person?.primaryEmail ?? "" },
-  { header: "Employee status", value: (r) => r.person?.employeeStatus ?? "" },
+  { header: "Employee status", value: (r) => (r.person ? employmentOf(r.person) : "") },
   { header: "Vendor", value: (r) => r.vendor.name },
   { header: "Instance", value: (r) => r.instance?.name ?? "" },
   { header: "Username", value: (r) => r.rawUsername },
@@ -56,6 +57,7 @@ export async function GET(request: NextRequest) {
   if (!personId) return new Response("personId is required", { status: 400 });
 
   const format = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
+  await flagNewLeavers();
   const rows = await load(personId);
   const person = await prisma.person.findUnique({ where: { id: personId } });
 

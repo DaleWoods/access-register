@@ -14,9 +14,9 @@ import {
   type AuditContext,
 } from "@/lib/audit";
 import { ANSWER_FIELDS, isOutOfDate, shownAnswer } from "@/lib/edits";
-import { refreshFlagsForRecords } from "@/lib/flags";
+import { flagNewLeavers, refreshFlagsForRecords } from "@/lib/flags";
 import { followAnswer } from "@/lib/removal";
-import { challengesFor } from "@/lib/review-challenges";
+import { challengesFor, challengesOn } from "@/lib/review-challenges";
 
 /**
  * Review cycles. An admin opens a cycle; every live account becomes a
@@ -37,6 +37,9 @@ export async function openReviewCycle(formData: FormData): Promise<void> {
   const dueRaw = String(formData.get("dueAt") ?? "");
   if (!name) throw new Error("Give the cycle a name, for example \"Q1 2026\"");
   if (!dueRaw) throw new Error("Set a due date");
+
+  // What each account is asked about is kept with the review, so it has to be right now.
+  await flagNewLeavers();
 
   // Everything still live is in scope. Removed accounts need no review.
   const records = await prisma.accessRecord.findMany({
@@ -112,7 +115,13 @@ export async function recordReviewOutcome(formData: FormData): Promise<void> {
 
     await tx.reviewItem.update({
       where: { id: itemId },
-      data: { outcome, notes, reviewerUserId: user.id, reviewedAt: now },
+      data: {
+        outcome,
+        notes,
+        reviewerUserId: user.id,
+        reviewedAt: now,
+        challenges: challengesOn({ ...before, accessRecord: account }, before.cycle),
+      },
     });
 
     // A review is a human confirming the row, whatever the outcome.

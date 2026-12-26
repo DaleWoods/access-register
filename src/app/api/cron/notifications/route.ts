@@ -2,10 +2,11 @@ import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { runDailyDigest } from "@/lib/notifications/digest";
 import { captureSnapshot } from "@/lib/snapshots";
+import { forgetOldNames } from "@/lib/staff/check";
 
 /**
- * The daily job: record a snapshot of the register's headline counts, then
- * send the email digest.
+ * The daily job: delete names left over from a staff list, record a snapshot of
+ * the register's headline counts, then send the email digest.
  *
  * Triggered once a day by a GitHub Actions schedule (see
  * .github/workflows/daily-digest.yml) — this app has no built-in scheduler,
@@ -34,6 +35,7 @@ function authorised(request: NextRequest): boolean {
 export async function POST(request: NextRequest) {
   if (!authorised(request)) return new Response("Unauthorized", { status: 401 });
 
+  await forgetOldNames();
   const snapshot = await captureSnapshot();
   const summary = await runDailyDigest();
   return Response.json({ ...summary, snapshot });

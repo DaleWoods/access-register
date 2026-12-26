@@ -1,17 +1,30 @@
+import type { AccessRecord, ReviewCycle, ReviewItem } from "@prisma/client";
+
+type Reviewed = Pick<
+  AccessRecord,
+  "flags" | "justification" | "role" | "permissionLevel" | "lastReviewedAt" | "lastConfirmed"
+>;
+
+/**
+ * What to put in front of a reviewer. Until they answer, that is how things stand now:
+ * a staff list loaded since the review was opened can have found somebody it was asking
+ * about, or have found that somebody has left. What they were asked is kept with their
+ * answer, and nothing about a review changes once it is closed.
+ */
+export function challengesOn(
+  item: Pick<ReviewItem, "outcome" | "challenges"> & { accessRecord: Reviewed },
+  cycle: Pick<ReviewCycle, "status">,
+): string[] {
+  return cycle.status === "OPEN" && !item.outcome ? challengesFor(item.accessRecord) : item.challenges;
+}
+
 /**
  * Challenge prompts surfaced to a reviewer against a specific account.
  *
  * The point of a review is not to click "keep" 200 times. These prompts put
  * the awkward question in front of the reviewer at the moment they decide.
  */
-export function challengesFor(record: {
-  flags: string[];
-  justification: string;
-  role: string;
-  permissionLevel: string;
-  lastReviewedAt: Date | null;
-  lastConfirmed: Date | null;
-}): string[] {
+export function challengesFor(record: Reviewed): string[] {
   const challenges: string[] = [];
 
   if (record.flags.includes("dormant")) {
@@ -38,7 +51,10 @@ export function challengesFor(record: {
     challenges.push("This account has never been reviewed or confirmed by a human.");
   }
   if (record.flags.includes("leaver_with_access")) {
-    challenges.push("The linked person is marked as having left. This should almost certainly be removed.");
+    challenges.push("The linked person has left. This should almost certainly be removed.");
+  }
+  if (record.flags.includes("not_on_staff_list")) {
+    challenges.push("The latest staff list does not have the linked person as working here. Have they left?");
   }
   return challenges;
 }

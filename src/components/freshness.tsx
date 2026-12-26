@@ -1,5 +1,5 @@
 import { FRESHNESS_LABELS, uploadFreshness, type Freshness } from "@/lib/freshness";
-import { formatDate } from "@/components/ui";
+import { countRows, formatDate } from "@/components/ui";
 
 /**
  * Shared rendering of upload freshness, so the Vendors list and the dashboard
@@ -38,7 +38,7 @@ export function LastUpload({
 
   return (
     <span
-      title={`${batch.sourceFilename} — ${batch.rowCount} rows. Reviewed every ${reviewFrequencyMonths} month(s), so a refresh is expected within ${freshness.expectedWithinDays} days.`}
+      title={`${batch.sourceFilename} — ${countRows(batch.rowCount)}. Reviewed every ${reviewFrequencyMonths} month(s), so a refresh is expected within ${freshness.expectedWithinDays} days.`}
     >
       {formatDate(batch.importedAt)}
       <span className={`ml-1 ${TONES[freshness.state]}`}>

@@ -80,6 +80,7 @@ enum ChangeSource {
   LEAVER_PROCESS
   REVIEW
   SYSTEM
+  STAFF_LIST
 }
 
 enum ImportBatchStatus {
@@ -100,6 +101,27 @@ enum StagedStatusQuestion {
   STILL_LISTED
   /// Live here, but the file's status says it is gone.
   REMOVED_IN_FILE
+}
+
+/// What a staff list says about somebody in the register.
+enum StaffFinding {
+  /// On it, as working here.
+  HERE
+  /// On it, as having left.
+  LEFT
+  /// Not on it at all.
+  MISSING
+  /// On it, but somebody has to say what that means.
+  UNCLEAR
+}
+
+/// What somebody decided about them.
+enum StaffDecision {
+  HERE
+  LEFT
+  CONTRACTOR
+  PARTNER
+  SERVICE_ACCOUNT
 }
 
 enum ReviewCycleType {
@@ -166,6 +188,8 @@ model AppUser {
   openedLeavers   LeaverCase[]  @relation("LeaverOpenedBy")
   leaverActions   LeaverAction[]
   openedCycles    ReviewCycle[] @relation("CycleOpenedBy")
+  loadedStaffLists  StaffListCheck[] @relation("StaffListLoadedBy")
+  appliedStaffLists StaffListCheck[] @relation("StaffListAppliedBy")
 
   @@index([role])
 }
@@ -247,6 +271,12 @@ model Person {
   hrReference     String?
   startDate       DateTime?
   leaveDate       DateTime?
+  /// Date of the latest staff list that had them as working here. Setting it is
+  /// what makes somebody who is not an employee expected on the next one.
+  lastSeenOnStaffList       DateTime? @db.Date
+  /// Date of the first staff list that no longer did. Null once they are back on
+  /// one, have been marked as left, or turn out not to be staff.
+  missingFromStaffListSince DateTime? @db.Date
   notes           String         @default("")
   /// Set when this Person was merged into another; the record is retained so
   /// audit history and old links stay resolvable.
@@ -258,6 +288,7 @@ model Person {
   mergedFrom    Person[]       @relation("PersonMerge")
   accessRecords AccessRecord[]
   leaverCases   LeaverCase[]
+  staffFindings StaffListPerson[]
 
   @@index([employeeStatus])
   @@index([fullName])
@@ -534,6 +565,72 @@ model EvidenceFile {
   leaverAction LeaverAction @relation(fields: [leaverActionId], references: [id], onDelete: Cascade)
 
   @@index([leaverActionId])
+}
+
+// ---------------------------------------------------------------------------
+// Staff list checks
+// ---------------------------------------------------------------------------
+
+/// One HR staff list compared with the register: which file, for what day, who
+/// loaded it and what came of it. Never the list itself. Most people on it have
+/// no account here, so nothing about them is any of the register's business.
+model StaffListCheck {
+  id             String    @id @default(uuid())
+  /// The day the list describes, which may be earlier than the day it was loaded.
+  listDate       DateTime  @db.Date
+  sourceFilename String
+  /// Of the text that was read, so a file produced later can be shown to be the one used.
+  sha256         String
+  rowCount       Int
+  /// How the columns were read, and the counts that belong to nobody in particular.
+  summary        Json
+  loadedById     String
+  loadedAt       DateTime  @default(now())
+  /// Null until somebody applies it. Only one check waits at a time.
+  appliedById    String?
+  appliedAt      DateTime?
+
+  loadedBy  AppUser           @relation("StaffListLoadedBy", fields: [loadedById], references: [id])
+  appliedBy AppUser?          @relation("StaffListAppliedBy", fields: [appliedById], references: [id])
+  people    StaffListPerson[]
+
+  @@index([appliedAt])
+}
+
+/// What one staff list says about one person in the register, and what was decided.
+model StaffListPerson {
+  id         String         @id @default(uuid())
+  checkId    String
+  personId   String
+  finding    StaffFinding
+  leaveDate  DateTime?      @db.Date
+  number     String         @default("")
+  emails     String[]
+  /// Why somebody has to look, in words. Never names anybody from the list.
+  why        String         @default("")
+  /// Other people in the register that `why` is about.
+  relatedIds String[]
+  /// Somebody on the list who might be them. Deleted when the check is applied or
+  /// thrown away, and after a day in any case, because it may be about a stranger.
+  candidate  Json?
+  /// Whether the candidate is them. Null until somebody says.
+  samePerson Boolean?
+  decision   StaffDecision?
+  note       String         @default("")
+  /// Their status, leave date and type when that was said, or as it left them once it was
+  /// applied. If any of those has been changed since, it has to be said again.
+  employment String         @default("")
+  /// Their addresses and number when the list was read. If those have changed
+  /// since, the finding may no longer be right.
+  identity   String
+  /// Which part of the preview they were in when the check was applied.
+  outcome    String?
+
+  check  StaffListCheck @relation(fields: [checkId], references: [id], onDelete: Cascade)
+  person Person         @relation(fields: [personId], references: [id])
+
+  @@unique([checkId, personId])
+  @@index([personId])
 }
 
 // ---------------------------------------------------------------------------

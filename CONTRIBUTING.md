@@ -108,6 +108,16 @@ them only deliberately:
   linked back to a person somebody unlinked it from.
 - **One address is one person.** No bulk button in an import gives an address to
   two people, or makes two new people for it.
+- **A staff list asks, it does not decide.** Being missing from one is a flag and a
+  question, never a leaver. People are recognised by address or employee number; a
+  name only suggests. Nothing is kept about anybody who is not in the register,
+  except somebody a list suggests might be a person who is, for two days at most.
+- **Having left means marked as Left, or a leave date that has passed.** Use `hasLeft`
+  or `peopleWhoLeft` from `lib/flags.ts`, so that every screen counts the same people,
+  and call `flagNewLeavers` before going by leaver flags, because a date passes without
+  anybody saving anything.
+- **Flags give way.** `refreshFlagsForRecords` runs after a change, never inside its
+  transaction, and never makes a page wait for an import that is being saved.
 - **A page that is out of date cannot be saved.** Saving a form writes every box
   on it, so each edit form, and each answer in a review or a leaver case, sends
   back a fingerprint of what it was drawn from (`lib/edits.ts`). Its action refuses
@@ -115,9 +125,11 @@ them only deliberately:
 - **A list and its export are one query**, and a paged list ends its sort with
   `id`. Otherwise a download is not what was on screen, and rows go missing
   between pages.
-- **The server is small.** The live one has 512 MB for everything. Write long
-  lists with `inParts` from `lib/db.ts`, page anything that can grow, and measure
-  before raising a limit.
+- **The server is small.** The live one has 512 MB and a tenth of a processor for
+  everything. Write long lists with `inParts` from `lib/db.ts`, page anything that
+  can grow, and measure under the same limits before raising one. A loop that only
+  computes has to pause with `takeTurns` (`lib/take-turns.ts`): Render restarts a
+  server that is too busy to answer its health check.
 - **A password reset always clears the login lockout in the same write** —
   from the Admin screen, or via `BOOTSTRAP_ADMIN_FORCE_RESET`. Otherwise the
   new password is refused until the old lockout runs out on its own.

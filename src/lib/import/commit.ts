@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, type AccessRecord, type AccountStatus, type StagedRow } from "@prisma/client";
-import { inParts, prisma, type Tx } from "@/lib/db";
+import { gotInTheWay, inParts, LONG_WRITE, prisma, type Tx } from "@/lib/db";
 import { CANONICAL_BY_KEY, STATEFUL_FIELDS } from "@/lib/canonical-fields";
 import {
   actorFrom,
@@ -67,6 +67,7 @@ export async function commitImport(args: {
       // Everything is read as it stood at one moment, and writing to anything
       // that has been changed since is refused.
       isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+      ...LONG_WRITE,
     }),
   );
 
@@ -86,8 +87,9 @@ async function untilUndisturbed<T>(run: () => Promise<T>): Promise<T> {
     try {
       return await run();
     } catch (error) {
-      const known = error instanceof Prisma.PrismaClientKnownRequestError;
-      if (!known || !["P2034", "P2002"].includes(error.code)) throw error;
+      // Somebody may also have created the same person or account.
+      const taken = error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+      if (!taken && !gotInTheWay(error)) throw error;
     }
   }
   throw new ImportRefused("stale", "The register kept changing while this was being committed. Load the file again.");
@@ -117,7 +119,7 @@ async function applyBatch(
 
   // Written first, so that of two commits at once only one gets any further. The
   // vendor is written to as well, unchanged, so that this also holds for two
-  // different files from the same vendor.
+  // different files from the same vendor, and for a staff list (see applyStaffList).
   await tx.importBatch.update({ where: { id: batch.id }, data: { status: "COMMITTED" } });
   await tx.vendor.update({ where: { id: vendor.id }, data: { id: vendor.id } });
 

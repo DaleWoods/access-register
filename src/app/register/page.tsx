@@ -2,7 +2,9 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { requireUser, toActor } from "@/lib/auth/guards";
 import { canWrite, vendorScope } from "@/lib/auth/policy";
-import { buildRegisterQuery, toQueryString, withParam } from "@/lib/register-query";
+import { flagNewLeavers } from "@/lib/flags";
+import { buildRegisterQuery, one, toQueryString, withParam } from "@/lib/register-query";
+import { pageWithin } from "@/lib/section-pages";
 import { Card, PageHeader } from "@/components/ui";
 import { Pager } from "@/components/pager";
 import { SavedNotice } from "@/components/saved-notice";
@@ -19,9 +21,12 @@ export default async function RegisterPage({ searchParams }: Props) {
   const user = await requireUser();
   const scope = vendorScope(toActor(user));
 
-  const { where, orderBy, sort, dir, page, pageSize } = buildRegisterQuery(params, scope);
+  const { where, orderBy, sort, dir, pageSize } = buildRegisterQuery(params, scope);
 
-  const [records, total, vendors, savedViews] = await Promise.all([
+  await flagNewLeavers();
+  const total = await prisma.accessRecord.count({ where });
+  const page = pageWithin(one(params, "page"), total, pageSize);
+  const [records, vendors, savedViews] = await Promise.all([
     prisma.accessRecord.findMany({
       where,
       orderBy,
@@ -33,7 +38,6 @@ export default async function RegisterPage({ searchParams }: Props) {
         person: { select: { id: true, fullName: true, employeeStatus: true } },
       },
     }),
-    prisma.accessRecord.count({ where }),
     prisma.vendor.findMany({
       where: scope ? { id: { in: scope } } : {},
       orderBy: { name: "asc" },

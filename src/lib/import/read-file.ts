@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import Papa from "papaparse";
-import { headingRow, tooBigToRead } from "@/lib/import/parse";
+import { headingRow, MAX_ROWS, tooBigToRead } from "@/lib/import/parse";
 import { tooBigToOpen } from "@/lib/import/workbook-size";
 
 /**
@@ -20,8 +20,8 @@ function startsWith(bytes: Uint8Array, signature: number[]): boolean {
   return signature.every((byte, i) => bytes[i] === byte);
 }
 
-export async function readTableFile(bytes: Uint8Array): Promise<FileReading> {
-  if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04])) return readWorkbook(bytes);
+export async function readTableFile(bytes: Uint8Array, maxRows = MAX_ROWS): Promise<FileReading> {
+  if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04])) return readWorkbook(bytes, maxRows);
 
   if (startsWith(bytes, [0xd0, 0xcf, 0x11, 0xe0])) {
     return {
@@ -82,7 +82,7 @@ function decode(bytes: Uint8Array, encoding: string): string {
   return new TextDecoder(encoding).decode(bytes);
 }
 
-async function readWorkbook(bytes: Uint8Array): Promise<FileReading> {
+async function readWorkbook(bytes: Uint8Array, maxRows: number): Promise<FileReading> {
   const unopened: FileReading = {
     ok: false,
     error:
@@ -140,7 +140,7 @@ async function readWorkbook(bytes: Uint8Array): Promise<FileReading> {
   });
 
   const width = Math.max(...filled.map((cells) => cells.length));
-  const size = tooBigToRead(filled.length, width);
+  const size = tooBigToRead(filled.length, width, maxRows);
   if (size) return { ok: false, error: size };
   const rows = filled.map((cells) => Array.from({ length: width }, (_, i) => cells[i] ?? ""));
 

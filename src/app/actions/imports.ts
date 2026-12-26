@@ -7,13 +7,12 @@ import { z } from "zod";
 import { prisma, type Tx } from "@/lib/db";
 import { requireVendorEdit } from "@/lib/auth/guards";
 import { readChoices } from "@/lib/import/choices";
-import { profileColumns, suggestMapping, type ColumnProfile } from "@/lib/import/columns";
+import { profileInTurns, suggestMapping, type ColumnProfile } from "@/lib/import/columns";
 import { commitImport, createsPerson, discardBatch, ImportRefused } from "@/lib/import/commit";
-import { parseTable } from "@/lib/import/parse";
 import { canCreateFor, dropNewPeople, EXACT_NAME, inSection, isSection, previewPath } from "@/lib/import/preview";
-import { readTableFile } from "@/lib/import/read-file";
 import { stageImport, type StagedCanonical } from "@/lib/import/stage";
 import { removalsFor, usedSinceRemoval } from "@/lib/import/still-listed";
+import { readJson, readUpload } from "@/lib/import/upload";
 import { personLabel } from "@/lib/matching";
 
 /**
@@ -42,34 +41,16 @@ export async function inspectUpload(
   if (!vendorId) return { error: "Choose a vendor" };
   await requireVendorEdit(vendorId);
 
-  const notices: string[] = [];
-  const file = formData.get("file");
-  const uploaded = file instanceof File && file.size > 0 ? file : null;
-  let text = String(formData.get("pasted") ?? "");
-  let filename = "pasted-data";
-  if (uploaded && text.trim()) {
-    return { error: "There is a file and pasted data here, and only one can be read. Clear the other." };
-  }
-  if (!text.trim()) {
-    if (!uploaded) return { error: "Upload a CSV or Excel file, or paste some tabular data" };
-    const reading = await readTableFile(new Uint8Array(await uploaded.arrayBuffer()));
-    if (!reading.ok) return { error: reading.error };
-    if (reading.note) notices.push(reading.note);
-    text = reading.text;
-    filename = uploaded.name;
-  }
-
-  const table = parseTable(text);
-  if (table.errors.length) return { error: table.errors[0] };
-  if (!table.rows.length) return { error: "That file has headers but no data rows" };
-
-  const profiles = profileColumns(table, new Date());
+  const upload = await readUpload(formData);
+  if (!upload.ok) return { error: upload.error };
+  const { table } = upload;
+  const profiles = await profileInTurns(table, new Date());
   return {
-    notices: [...notices, ...table.notices],
+    notices: upload.notices,
     profiles,
     suggestions: suggestMapping(profiles),
-    text,
-    filename,
+    text: upload.text,
+    filename: upload.filename,
     vendorId,
     instanceId: String(formData.get("instanceId") ?? ""),
     rowCount: table.rows.length + table.misfits.length,
@@ -120,14 +101,6 @@ export async function stageUpload(_prev: StageState, formData: FormData): Promis
   }
 
   redirect(`/import/${result.batchId}`);
-}
-
-function readJson(value: FormDataEntryValue | null): unknown {
-  try {
-    return JSON.parse(String(value ?? "{}"));
-  } catch {
-    return {};
-  }
 }
 
 // ---------------------------------------------------------------------------

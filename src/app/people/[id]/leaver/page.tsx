@@ -1,16 +1,19 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
-import { requireWriter } from "@/lib/auth/guards";
-import { Alert, Card, PageHeader, StatefulValue, StatusBadge, formatDate } from "@/components/ui";
+import { requireUser } from "@/lib/auth/guards";
+import { canWrite } from "@/lib/auth/policy";
+import { AccessDenied, Alert, Card, PageHeader, StatefulValue, StatusBadge, formatDate } from "@/components/ui";
 import { startLeaverCase } from "@/app/actions/leavers";
+import { fingerprint, LEAVER_FIELDS } from "@/lib/edits";
 
 export const dynamic = "force-dynamic";
 
 /** Step one of the leaver process: confirm the scope before opening the case. */
 export default async function StartLeaverPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  await requireWriter();
+  const user = await requireUser();
+  if (!canWrite(user.role)) return <AccessDenied need="Admin or vendor owner" />;
 
   const person = await prisma.person.findUnique({
     where: { id },
@@ -22,11 +25,13 @@ export default async function StartLeaverPage({ params }: { params: Promise<{ id
     },
   });
   if (!person) notFound();
+  if (person.mergedIntoId) redirect(`/people/${person.mergedIntoId}/leaver`);
 
   const open = await prisma.leaverCase.findFirst({ where: { personId: id, status: "OPEN" } });
   if (open) redirect(`/leavers/${open.id}`);
 
   const live = person.accessRecords.filter((r) => r.accountStatus !== "REMOVED");
+  const seen = fingerprint(person, LEAVER_FIELDS);
 
   return (
     <>
@@ -89,8 +94,9 @@ export default async function StartLeaverPage({ params }: { params: Promise<{ id
       </Card>
 
       <Card title="Open the case">
-        <form action={startLeaverCase} className="card-body space-y-3">
+        <form key={seen} action={startLeaverCase} className="card-body space-y-3">
           <input type="hidden" name="personId" value={id} />
+          <input type="hidden" name="seen" value={seen} />
           <div className="grid gap-3 md:grid-cols-2">
             <div>
               <label className="label">Leave date</label>

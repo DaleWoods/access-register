@@ -1,35 +1,59 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth/guards";
-import { Alert, Card, EmptyState, PageHeader, formatDateTime } from "@/components/ui";
-import { FLAGS } from "@/lib/flags";
+import { canViewStaffLists, canWrite } from "@/lib/auth/policy";
+import { Panel, SectionPager } from "@/components/panel";
+import { PageHeader, formatDate, formatDateTime } from "@/components/ui";
+import { FLAGS, peopleWhoLeft } from "@/lib/flags";
+import { one, type SearchParams } from "@/lib/register-query";
+import { pagesQuery, readPages } from "@/lib/section-pages";
 
 export const dynamic = "force-dynamic";
 
-export default async function LeaversPage() {
-  await requireUser();
+const PAGE_SIZE = 50;
+const LISTS = ["people", "cases"] as const;
 
-  const [cases, leaversWithAccess] = await Promise.all([
-    prisma.leaverCase.findMany({
-      orderBy: [{ status: "asc" }, { openedAt: "desc" }],
-      include: {
-        person: true,
-        openedBy: true,
-        _count: { select: { actions: true } },
-        actions: { select: { action: true } },
-      },
-    }),
+type Props = { searchParams: Promise<SearchParams> };
+
+export default async function LeaversPage({ searchParams }: Props) {
+  const user = await requireUser();
+  const query = await searchParams;
+
+  const live = { accountStatus: { not: "REMOVED" } } as const;
+  const withoutCase = {
+    ...peopleWhoLeft(),
+    accessRecords: { some: live },
+    leaverCases: { none: { status: "OPEN" } },
+  } as const;
+  const [peopleTotal, casesTotal] = await Promise.all([
+    prisma.person.count({ where: withoutCase }),
+    prisma.leaverCase.count(),
+  ]);
+  const totals = { people: peopleTotal, cases: casesTotal };
+  const pages = readPages(LISTS, (list) => one(query, list), { rowsIn: (list) => totals[list], size: PAGE_SIZE });
+  const pageOf = (list: (typeof LISTS)[number]) => ({ skip: (pages[list] - 1) * PAGE_SIZE, take: PAGE_SIZE });
+  const pager = (list: (typeof LISTS)[number]) => (
+    <SectionPager
+      page={pages[list]}
+      total={totals[list]}
+      size={PAGE_SIZE}
+      href={(page) => `/leavers?${pagesQuery({ ...pages, [list]: page })}#${list}`}
+    />
+  );
+  const [people, cases] = await Promise.all([
     prisma.person.findMany({
-      where: {
-        employeeStatus: "LEFT",
-        accessRecords: { some: { accountStatus: { not: "REMOVED" } } },
-        leaverCases: { none: { status: "OPEN" } },
-      },
+      where: withoutCase,
       include: {
-        _count: { select: { accessRecords: true } },
-        accessRecords: { where: { accountStatus: { not: "REMOVED" } }, select: { id: true } },
+        _count: { select: { accessRecords: { where: live } } },
+        leaverCases: { orderBy: [{ closedAt: "desc" }, { id: "asc" }], take: 1 },
       },
-      orderBy: { fullName: "asc" },
+      orderBy: [{ fullName: "asc" }, { id: "asc" }],
+      ...pageOf("people"),
+    }),
+    prisma.leaverCase.findMany({
+      orderBy: [{ status: "asc" }, { openedAt: "desc" }, { id: "asc" }],
+      include: { person: true, openedBy: true, actions: { select: { action: true } } },
+      ...pageOf("cases"),
     }),
   ]);
 
@@ -38,93 +62,114 @@ export default async function LeaversPage() {
       <PageHeader
         title="Leavers"
         subtitle="Open a case for someone who has left, work every account they hold as a checklist, and finish with an evidenced report."
+        actions={
+          canViewStaffLists(user.role) ? (
+            <Link className="btn-secondary" href="/people/staff-list">
+              Staff list check
+            </Link>
+          ) : null
+        }
       />
 
-      {leaversWithAccess.length ? (
-        <div className="mb-4">
-          <Alert tone="error" title="People who have left but still hold access">
-            <ul className="mt-1 space-y-1">
-              {leaversWithAccess.map((person) => (
-                <li key={person.id}>
-                  <Link href={`/people/${person.id}`} className="link font-medium">
-                    {person.fullName}
-                  </Link>{" "}
-                  — {person.accessRecords.length} live account
-                  {person.accessRecords.length === 1 ? "" : "s"}{" "}
+      {peopleTotal ? (
+        <Panel
+          id="people"
+          title={`People who have left but still hold access (${peopleTotal})`}
+          note="No leaver case is open for them. Somebody whose case is finished is here too, if an account was kept or has been added since."
+          tone="red"
+          actions={
+            <Link href={`/register?flag=${FLAGS.leaverWithAccess}`} className="btn-secondary btn-sm">
+              See every account of a leaver
+            </Link>
+          }
+          head={
+            <>
+              <th>Person</th>
+              <th>Leave date</th>
+              <th>Live accounts</th>
+              <th aria-label="Next step" />
+            </>
+          }
+          footer={pager("people")}
+        >
+          {people.map((person) => (
+            <tr key={person.id}>
+              <td>
+                <Link href={`/people/${person.id}`} className="link font-medium">
+                  {person.fullName}
+                </Link>
+              </td>
+              <td className="text-xs">{formatDate(person.leaveDate) || "—"}</td>
+              <td className="tabular-nums">{person._count.accessRecords}</td>
+              <td>
+                {canWrite(user.role) ? (
                   <Link href={`/people/${person.id}/leaver`} className="link">
-                    start leaver process
+                    Start leaver process
                   </Link>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-2 text-xs">
-              See every affected account in the{" "}
-              <Link href={`/register?flag=${FLAGS.leaverWithAccess}`} className="link">
-                register
-              </Link>
-              .
-            </p>
-          </Alert>
-        </div>
+                ) : null}
+                {person.leaverCases.map((last) => (
+                  <Link key={last.id} href={`/leavers/${last.id}`} className="link block text-xs">
+                    Last case closed {formatDate(last.closedAt)}
+                  </Link>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </Panel>
       ) : null}
 
-      <Card title={`Leaver cases (${cases.length})`} className="overflow-hidden">
-        {cases.length === 0 ? (
-          <EmptyState>No leaver cases have been opened yet.</EmptyState>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Person</th>
-                  <th>Status</th>
-                  <th>Opened</th>
-                  <th>By</th>
-                  <th>Accounts</th>
-                  <th>Outstanding</th>
-                  <th>Closed</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cases.map((leaverCase) => {
-                  const outstanding = leaverCase.actions.filter((a) => a.action === "PENDING").length;
-                  return (
-                    <tr key={leaverCase.id}>
-                      <td>
-                        <Link href={`/leavers/${leaverCase.id}`} className="link font-medium">
-                          {leaverCase.person.fullName}
-                        </Link>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            leaverCase.status === "OPEN"
-                              ? "bg-amber-100 text-amber-800"
-                              : "bg-emerald-100 text-emerald-800"
-                          }`}
-                        >
-                          {leaverCase.status.toLowerCase()}
-                        </span>
-                      </td>
-                      <td className="text-xs">{formatDateTime(leaverCase.openedAt)}</td>
-                      <td className="text-xs">{leaverCase.openedBy?.fullName ?? "—"}</td>
-                      <td className="tabular-nums">{leaverCase._count.actions}</td>
-                      <td className="tabular-nums">
-                        {outstanding ? (
-                          <span className="text-red-600">{outstanding}</span>
-                        ) : (
-                          <span className="text-emerald-600">0</span>
-                        )}
-                      </td>
-                      <td className="text-xs">{formatDateTime(leaverCase.closedAt) || "—"}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+      <Panel
+        id="cases"
+        title={`Leaver cases (${casesTotal})`}
+        empty="No leaver cases have been opened yet."
+        head={
+          <>
+            <th>Person</th>
+            <th>Status</th>
+            <th>Opened</th>
+            <th>By</th>
+            <th>Accounts</th>
+            <th>Outstanding</th>
+            <th>Closed</th>
+          </>
+        }
+        footer={pager("cases")}
+      >
+        {cases.map((leaverCase) => {
+          const outstanding = leaverCase.actions.filter((a) => a.action === "PENDING").length;
+          return (
+            <tr key={leaverCase.id}>
+              <td>
+                <Link href={`/leavers/${leaverCase.id}`} className="link font-medium">
+                  {leaverCase.person.fullName}
+                </Link>
+              </td>
+              <td>
+                <span
+                  className={`badge ${
+                    leaverCase.status === "OPEN"
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-emerald-100 text-emerald-800"
+                  }`}
+                >
+                  {leaverCase.status.toLowerCase()}
+                </span>
+              </td>
+              <td className="text-xs">{formatDateTime(leaverCase.openedAt)}</td>
+              <td className="text-xs">{leaverCase.openedBy?.fullName ?? "—"}</td>
+              <td className="tabular-nums">{leaverCase.actions.length}</td>
+              <td className="tabular-nums">
+                {outstanding ? (
+                  <span className="text-red-600">{outstanding}</span>
+                ) : (
+                  <span className="text-emerald-600">0</span>
+                )}
+              </td>
+              <td className="text-xs">{formatDateTime(leaverCase.closedAt) || "—"}</td>
+            </tr>
+          );
+        })}
+      </Panel>
     </>
   );
 }

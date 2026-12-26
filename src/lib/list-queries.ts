@@ -1,5 +1,7 @@
 import type { ChangeSource, EmployeeStatus, Prisma } from "@prisma/client";
+import { peopleWithStatus } from "@/lib/flags";
 import { one, type SearchParams } from "@/lib/register-query";
+import { peopleStanding, STANDINGS, type Standing } from "@/lib/staff/standing";
 
 /**
  * What the People list and the audit trail are filtered to. Each screen shares
@@ -8,13 +10,20 @@ import { one, type SearchParams } from "@/lib/register-query";
 
 const containing = (q: string) => ({ contains: q, mode: "insensitive" as const });
 
-export function peopleQuery(params: SearchParams) {
+/** `latestList` is the date of the latest staff list, if there has been one. */
+export function peopleQuery(params: SearchParams, latestList: Date | null) {
   const q = one(params, "q");
   const status = one(params, "status");
+  const standing = one(params, "staffList");
   return {
     where: {
       mergedIntoId: null,
-      ...(status ? { employeeStatus: status as EmployeeStatus } : {}),
+      AND: [
+        ...(status ? [peopleWithStatus(status as EmployeeStatus)] : []),
+        ...(latestList && standing && standing in STANDINGS
+          ? [peopleStanding(standing as Standing, latestList)]
+          : []),
+      ],
       ...(q
         ? { OR: [{ fullName: containing(q) }, { primaryEmail: containing(q) }, { department: containing(q) }] }
         : {}),

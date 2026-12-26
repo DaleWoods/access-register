@@ -220,7 +220,7 @@ dwoods,dale.woods@wosg.example,Dale Woods,Booker,Active
     const base = {
       accountStatus: "ACTIVE" as const,
       personId: "p1",
-      personEmployeeStatus: "ACTIVE" as const,
+      person: { employeeStatus: "ACTIVE" as const, leaveDate: null, missingFromStaffListSince: null },
       accountExpiry: null,
       accountExpiryState: "BLANK" as const,
       passwordExpiry: null,
@@ -348,7 +348,7 @@ treeves,tom.reeves@wosg.example,Tom Reeves,Developer,Active,2026-03-01
     );
 
     const tom = await prisma.person.findFirst({ where: { fullName: "Tom Reeves" } });
-    const leaverCase = await openLeaverCase({ personId: tom!.id, user: TEST_USER });
+    const leaverCase = (await openLeaverCase({ personId: tom!.id, user: TEST_USER }))!;
 
     const actions = await prisma.leaverAction.findMany({ where: { caseId: leaverCase.id } });
     expect(actions).toHaveLength(2);

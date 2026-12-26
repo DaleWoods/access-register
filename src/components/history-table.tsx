@@ -25,6 +25,11 @@ const FIELD_LABELS: Record<string, string> = {
   instanceId: "Vendor instance",
   lastConfirmed: "Last confirmed",
   employeeStatus: "Employee status",
+  personType: "Person type",
+  leaveDate: "Leave date",
+  hrReference: "HR reference",
+  alternateEmails: "Alternate emails",
+  missingFromStaffListSince: "Not on staff list since",
   leaver_action: "Leaver action",
 };
 
@@ -34,6 +39,7 @@ const SOURCE_LABELS: Record<ChangeSource, string> = {
   LEAVER_PROCESS: "Leaver process",
   REVIEW: "Review",
   SYSTEM: "System",
+  STAFF_LIST: "Staff list",
 };
 
 const SOURCE_STYLES: Record<ChangeSource, string> = {
@@ -42,6 +48,7 @@ const SOURCE_STYLES: Record<ChangeSource, string> = {
   LEAVER_PROCESS: "bg-red-100 text-red-800",
   REVIEW: "bg-emerald-100 text-emerald-800",
   SYSTEM: "bg-slate-200 text-slate-700",
+  STAFF_LIST: "bg-amber-100 text-amber-800",
 };
 
 export function HistoryTable({

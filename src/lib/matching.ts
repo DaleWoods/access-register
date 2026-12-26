@@ -200,9 +200,12 @@ type PreparedName = {
   tokens: string[];
   squashed: string;
   numbers: string;
-  /** How many of each letter, for ruling out most pairs of names at a glance. */
+  /** How many of each letter, for ruling out a pair of names without comparing them. */
   letters: Uint32Array;
 };
+
+/** Enough about a name to rule out nearly every other one without looking at either. */
+type Outline = { length: number; words: number; /** A bit for each letter it has. */ letters: number };
 
 function prepareName(fullName: string): PreparedName {
   const name = normaliseName(fullName);
@@ -211,6 +214,18 @@ function prepareName(fullName: string): PreparedName {
   const letters = new Uint32Array(32);
   for (let i = 0; i < squashed.length; i += 1) letters[squashed.charCodeAt(i) & 31] += 1;
   return { name, tokens: name.split(" ").filter(Boolean), squashed, numbers: numbersIn(name), letters };
+}
+
+function outlineOf({ squashed, tokens, letters }: PreparedName): Outline {
+  const bits = letters.reduce((held, count, letter) => (count ? held | (1 << letter) : held), 0);
+  return { length: squashed.length, words: tokens.length, letters: bits };
+}
+
+/** How many bits of a number are set. */
+function countBits(bits: number): number {
+  let n = bits - ((bits >>> 1) & 0x55555555);
+  n = (n & 0x33333333) + ((n >>> 2) & 0x33333333);
+  return Math.imul((n + (n >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
 }
 
 /**
@@ -239,7 +254,14 @@ export function createPersonMatcher(people: PersonCandidate[]): PersonMatcher {
     shared.delete(email);
   }
 
-  const prepared = people.map((person) => ({ person, ...prepareName(person.fullName) }));
+  const prepared = people
+    .map((person) => ({ person, ...prepareName(person.fullName) }))
+    .filter((candidate) => candidate.name);
+  // In columns, because every one of these is read for every row of a file.
+  const outlines = prepared.map(outlineOf);
+  const lengths = Uint32Array.from(outlines, (o) => o.length);
+  const words = Uint32Array.from(outlines, (o) => o.words);
+  const letters = Int32Array.from(outlines, (o) => o.letters);
 
   return {
     byEmail: (email) => byAddress.get(normaliseEmail(email)) ?? null,
@@ -248,12 +270,14 @@ export function createPersonMatcher(people: PersonCandidate[]): PersonMatcher {
     byName(fullName, threshold) {
       const wanted = prepareName(fullName);
       if (!wanted.name) return { suggestion: null, shared: null };
+      const outline = outlineOf(wanted);
 
       let best: NameSuggestion | null = null;
       let tied = false;
-      for (const candidate of prepared) {
-        if (!candidate.name) continue;
-        const floor: number = best ? Math.max(best.score, threshold) : threshold;
+      let floor = threshold;
+      for (let i = 0; i < prepared.length; i += 1) {
+        if (cannotReach(floor, outline, lengths[i], words[i], letters[i])) continue;
+        const candidate = prepared[i];
         const score: number | null =
           candidate.name === wanted.name ? 1 : scoreAtLeast(wanted, candidate, floor);
         if (score === null) continue;
@@ -261,6 +285,7 @@ export function createPersonMatcher(people: PersonCandidate[]): PersonMatcher {
           tied = true;
         } else if (!best || score > best.score) {
           best = { personId: candidate.person.id, fullName: candidate.person.fullName, score };
+          floor = Math.max(score, threshold);
           tied = false;
         }
       }
@@ -268,6 +293,27 @@ export function createPersonMatcher(people: PersonCandidate[]): PersonMatcher {
       return { suggestion: best, shared: null };
     },
   };
+}
+
+/**
+ * The word score is an average. If every other word were perfect, this is the least that
+ * one could have, and the least that the letters could come to.
+ */
+const leastWordFor = (floor: number, words: number) => 1 - (1 - floor) * words - 1e-9;
+
+/**
+ * Whether `scoreAtLeast` is sure to give up on two names. A big file is millions of pairs,
+ * and nearly all of them end here: letters that only one of the names has are too many.
+ */
+function cannotReach(floor: number, wanted: Outline, length: number, words: number, letters: number): boolean {
+  const longest = Math.max(wanted.length, length);
+  const common = Math.min(
+    wanted.length - countBits(wanted.letters & ~letters),
+    length - countBits(letters & ~wanted.letters),
+  );
+  const most = Math.max(wanted.words, words);
+  const needed = Math.min(wanted.words, words) / most >= floor ? leastWordFor(floor, most) : floor;
+  return 1 - (longest - common) / longest < needed;
 }
 
 /**
@@ -286,9 +332,7 @@ function scoreAtLeast(left: PreparedName, right: PreparedName, floor: number): n
   let score = -1;
   const most = Math.max(left.tokens.length, right.tokens.length);
   const fewest = Math.min(left.tokens.length, right.tokens.length);
-  // The word score is an average. If every other word were perfect, this is the
-  // least that one could have, and the least that the letters could come to.
-  const leastWord = 1 - (1 - floor) * most - 1e-9;
+  const leastWord = leastWordFor(floor, most);
   if (fewest / most >= floor && ceiling >= leastWord) {
     const unused = [...right.tokens];
     let total = 0;

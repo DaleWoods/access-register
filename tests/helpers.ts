@@ -21,7 +21,7 @@ export async function resetDatabase(): Promise<void> {
       "DisappearedCandidate", "StagedRow", "ImportBatch", "ColumnMapping",
       "AccessRecord", "Person", "VendorInstance", "VendorGrant", "Vendor",
       "SavedView", "AuditEvent", "AppUser", "AppSetting", "LoginAttempt", "NotificationLog",
-      "RegisterSnapshot"
+      "RegisterSnapshot", "StaffListPerson", "StaffListCheck"
     RESTART IDENTITY CASCADE
   `);
 

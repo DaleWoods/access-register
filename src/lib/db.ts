@@ -28,6 +28,22 @@ export async function inParts<T>(items: T[], write: (part: T[]) => Promise<unkno
   for (let i = 0; i < items.length; i += size) await write(items.slice(i, i + size));
 }
 
+/**
+ * For the biggest import and the longest staff list. On the live server, with somebody else
+ * using it, either can take well over a minute, and it may have to wait for the other first.
+ */
+export const LONG_WRITE = { timeout: 300_000 };
+
+/**
+ * Did the database stop this because somebody else was writing to the same things? It does
+ * that when they got there first (P2034), when each was waiting for the other (40P01), and
+ * when it was told not to wait (55P03). None of it was written, and it can be tried again.
+ */
+export function gotInTheWay(error: unknown): boolean {
+  const { code, message = "" } = error as { code?: string; message?: string };
+  return code === "P2034" || /"(40P01|55P03)"/.test(message);
+}
+
 /** Transaction client type, for helpers that must run inside an import commit. */
 export type Tx = Omit<
   PrismaClient,

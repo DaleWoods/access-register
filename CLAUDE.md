@@ -68,23 +68,59 @@ They are what the acceptance criteria in the requirements rest on:
   an address counts for every account with it, so no bulk button gives one address
   to two people, or makes two for it (`lib/import/whose.ts`). A row that says to
   check whose it is (`personUnclear`) is out of reach of all of them.
+- Being missing from a staff list never marks anybody as Left. It is flagged, and a
+  person says what it means. A name never identifies anybody either: it is a
+  suggestion, kept as `candidate` until the list is applied, replaced or discarded, or
+  until the daily job finds it more than a day old. Nothing else about people who are
+  not in the register is ever stored (`lib/staff/`).
+- A row that says somebody has left only settles it if no other row could be them and
+  says otherwise (`stillListed` in `lib/staff/match.ts`). If one could, it is asked.
+- A list with no leave date for somebody never erases one that is still to come. An
+  answer about somebody stands while the next list says the same, and only until their
+  status, leave date or type is changed (`employmentKey` in `lib/staff/settle.ts`).
+  Otherwise last month's answer wipes out a leave date that was recorded since.
+- Whether somebody has left is `hasLeft` or `peopleWhoLeft` from `lib/flags.ts`, never
+  `employeeStatus` by itself. A leave date that has passed counts as well.
+- Anything that changes a staff list check runs inside `oneAtATime`, so that no answer
+  can arrive while the list is being applied and look as if it counted.
+- An import and a staff list take turns, because each writes to its vendors before it
+  reads anybody's address. Anything else that gives out addresses in bulk has to do the
+  same, or one address ends up on two people.
+- Flags are written by `refreshFlagsForRecords`, after the change they follow from and
+  never inside its transaction. An import holds on to its accounts for up to a minute, so
+  it gives way, tries again, and looks once more at what it wrote. A page does not even
+  wait. Without that, pages hang during an import, and a flag can stay wrong for good.
 - Saving an edit form writes every box on it. Each one sends back `seen`, a
   fingerprint of what it was drawn from, and its action refuses if that has changed
   (`lib/edits.ts`). It is the form's `key` as well, because a button beside the form
   changes the record without a new page, and the boxes would keep what they said
   before. A new edit form needs all three, and a new box on one needs adding to its
-  list of fields there. Answers in a review or a leaver case are the same. Without
-  that, a page left open brings removed accounts back.
+  list of fields. Answers in a review or a leaver case are the same. Without that, a
+  page left open brings removed accounts back. `tests/save-freshness.test.ts` finds a
+  form that has filled-in boxes and no `seen`.
 - An answer that removed an account puts it back when it is changed, but only once
   no other answer says that it is gone (`lib/removal.ts`).
+- A leave date passes without anybody saving anything. A screen or export that goes by
+  leaver flags calls `flagNewLeavers` from `lib/flags.ts` first, or it says nobody has
+  left until the daily job runs.
 - A paged list ends its sort with `id`, or rows that sort the same can appear twice
-  or not at all. A list and its export share one query (`register-query.ts`,
-  `list-queries.ts`), so that a download is what was on screen.
+  or not at all, and gets its page number from `pageWithin` or `readPages`
+  (`lib/section-pages.ts`), or a page past the end is empty. A list and its export share
+  one query (`register-query.ts`, `list-queries.ts`), so that a download is what was on
+  screen.
 - A new server action needs a line in `tests/permissions.test.ts`, which sends every
   one of them as somebody who may not use it.
 - The live server has 512 MB, and running out takes the whole site down. Write
   long lists with `inParts` from `lib/db.ts`, page anything that can grow (there
-  is a `Pager` in `components/`), and measure before raising `MAX_ROWS`.
+  is a `Pager` in `components/`), and measure before raising `MAX_ROWS` or
+  `MAX_STAFF_ROWS`. Do it with memory capped at 512 MB and `NODE_OPTIONS` unset: a
+  cloud container can tell Node to use 8 GB, which the live server does not.
+- It also has a tenth of a processor, and Render restarts it when `/api/health` goes
+  unanswered for 60 seconds. Two seconds of computing here is twenty there, so a loop
+  that does not wait for the database has to pause with `takeTurns`
+  (`lib/take-turns.ts`).
+- A file may be up to 10 MB (`import/upload-size.ts`). Both limits in
+  `next.config.ts` have to stay above that, or bigger files arrive cut short.
 - A password reset — from the Admin screen or via `BOOTSTRAP_ADMIN_FORCE_RESET`
   — always clears `failedLoginAttempts`/`lockedUntil` in the same write. A
   reset that left an old lockout standing would refuse the new password too.

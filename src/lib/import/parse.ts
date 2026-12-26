@@ -1,5 +1,6 @@
 import Papa from "papaparse";
 import { readDate } from "@/lib/import/dates";
+import { isEmailAddress } from "@/lib/matching";
 
 /** CSV / pasted-tabular parsing. Server-side only, validated before staging. */
 
@@ -28,19 +29,20 @@ export type Misfit = { rowNumber: number; cells: string[]; problem: string };
 type Line = { rowNumber: number; cells: string[] };
 
 /**
- * Measured, not guessed: at twice this, committing a file that changes every
- * account takes all of the live server's 512 MB, and it is stopped.
+ * How long a vendor's file may be. Measured, not guessed: at twice this, committing
+ * one that changes every account takes all of the live server's 512 MB, and it is
+ * stopped.
  */
-const MAX_ROWS = 5_000;
-/** With room for the headings, a title above them and a few blank lines. */
-const MAX_LINES = MAX_ROWS + 20;
+export const MAX_ROWS = 5_000;
+/** Room for the headings, a title above them and a few blank lines. */
+const SPARE_LINES = 20;
 const MAX_COLUMNS = 500;
 
 /** Why a table is too big to read, or null if it is not. Every line counts, even a blank one. */
-export function tooBigToRead(lines: number, columns: number): string | null {
-  if (lines > MAX_LINES) {
+export function tooBigToRead(lines: number, columns: number, maxRows: number): string | null {
+  if (lines > maxRows + SPARE_LINES) {
     return (
-      `This file has more than ${MAX_ROWS.toLocaleString("en-GB")} rows, which is more than can be read at once. ` +
+      `This file has more than ${maxRows.toLocaleString("en-GB")} rows, which is more than can be read at once. ` +
       "Do not split it, because whatever is in one part would look missing from the other. The user guide says what to do instead."
     );
   }
@@ -57,7 +59,7 @@ export function tooBigToRead(lines: number, columns: number): string | null {
 const UNPRINTABLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
 
 /** Parse a CSV or a paste from a spreadsheet into headings and row objects. */
-export function parseTable(text: string): ParsedTable {
+export function parseTable(text: string, maxRows = MAX_ROWS): ParsedTable {
   const table: ParsedTable = {
     headers: [],
     rows: [],
@@ -70,7 +72,7 @@ export function parseTable(text: string): ParsedTable {
   };
   const source = text.replace(/^\ufeff/, "").replace(UNPRINTABLE, "");
   // One more than can be read, so that nothing is ever cut off unseen.
-  const parsed = split(source, chooseDelimiter(source), MAX_LINES + 1);
+  const parsed = split(source, chooseDelimiter(source), maxRows + SPARE_LINES + 1);
   const lines = toLines(parsed.data);
   if (!lines.length) {
     table.errors.push("The file or pasted data is empty");
@@ -78,12 +80,22 @@ export function parseTable(text: string): ParsedTable {
   }
 
   const headerIndex = findHeaderLine(lines);
-  const [heading, ...below] = lines.slice(headerIndex);
+  const [heading, ...below] = withEmptyCells(lines.slice(headerIndex));
   const width = heading.cells.length;
 
-  const size = tooBigToRead(parsed.data.length, width);
+  const size = tooBigToRead(parsed.data.length, width, maxRows);
   if (size) {
     table.errors.push(size);
+    return table;
+  }
+
+  const address = heading.cells.find(isEmailAddress);
+  if (address) {
+    // Carrying on would lose whoever is on it, and name a column after them.
+    table.errors.push(
+      `Row ${heading.rowNumber} has “${address}” in it, so it is not the headings. Add a row above the list ` +
+        "that says what each column is, and try again.",
+    );
     return table;
   }
 
@@ -153,6 +165,29 @@ function toLines(rows: string[][]): Line[] {
   return rows
     .map((cells, index) => ({ rowNumber: index + 1, cells: cells.map((c) => (c ?? "").trim()) }))
     .filter((line) => line.cells.some((cell) => cell !== ""));
+}
+
+/**
+ * Excel saves a CSV 16 rows at a time. If none of the 16 has anything in the last columns, it
+ * leaves those off all of them, commas included, so here they are put back as empty cells.
+ * It never makes one row shorter than the others around it. A row like that has been broken
+ * or cut off, and what is missing from it may not have been empty.
+ */
+function withEmptyCells(lines: Line[]): Line[] {
+  const blocks = new Map<number, Line[]>();
+  for (const line of lines) {
+    const block = Math.floor((line.rowNumber - 1) / 16);
+    blocks.set(block, [...(blocks.get(block) ?? []), line]);
+  }
+  const width = lines[0].cells.length;
+  const even = [...blocks.values()].every((block) => block.every(({ cells }) => cells.length === block[0].cells.length));
+  const short = [...blocks.values()].filter(([first]) => first.cells.length < width);
+  // One row by itself at the very end could be either.
+  if (!even || !short.some((block) => block.length > 1)) return lines;
+  return lines.map((line) => ({
+    ...line,
+    cells: [...line.cells, ...Array<string>(Math.max(0, width - line.cells.length)).fill("")],
+  }));
 }
 
 const DELIMITERS = [",", "\t", ";", "|"];

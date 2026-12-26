@@ -1,17 +1,17 @@
 import { createHash } from "node:crypto";
 import type { AccessRecord, AccountStatus, FieldState, Prisma, StagedRowDiff } from "@prisma/client";
-import { inParts, prisma } from "@/lib/db";
+import { inParts, LONG_WRITE, prisma } from "@/lib/db";
 import { CANONICAL_BY_KEY, VENDOR_EXPOSURE_FLAG } from "@/lib/canonical-fields";
 import type { FieldChange } from "@/lib/audit";
 import { createPersonMatcher, normaliseEmail } from "@/lib/matching";
 import { getSettings } from "@/lib/settings";
 import { accountFinder, heldAddress } from "@/lib/import/accounts";
 import { parseTable, type ParsedTable } from "@/lib/import/parse";
-import { findOwners } from "@/lib/import/whose";
+import { findOwners, type Claim } from "@/lib/import/whose";
 import type { DateOrder } from "@/lib/import/dates";
 import {
   mergeChoices,
-  profileColumns,
+  profileInTurns,
   settleColumns,
   validateMapping,
   type ColumnChoices,
@@ -25,8 +25,10 @@ import {
   readRow,
   settleRow,
   type RowReading,
+  type SettledRow,
   type VendorExposure,
 } from "@/lib/import/normalise";
+import { takeTurns } from "@/lib/take-turns";
 
 /**
  * Stage an import: parse, read, diff against the live register, and park the
@@ -39,7 +41,7 @@ import {
  * Bumped whenever the meaning of a staged row changes. A preview made by an
  * older version is refused at commit rather than applied under new rules.
  */
-export const IMPORT_READER = 2;
+export const IMPORT_READER = 3;
 
 export type StageInput = {
   vendorId: string;
@@ -134,6 +136,17 @@ export type StagedCanonical = {
  */
 export type UnreadCanonical = { mentions: string[]; removed: string[] };
 
+/** A row, the account it is, and what it would change about it. */
+type Matched = {
+  row: RowReading;
+  existing: AccessRecord | null;
+  settledRow: SettledRow;
+  diff: StagedRowDiff;
+  changes: FieldChange[];
+  addressShared: boolean;
+  claim: Claim;
+};
+
 /** A share of accounts both appearing and vanishing that suggests renamed usernames. */
 const RENAMED_SHARE = 0.3;
 const RENAMED_MINIMUM = 5;
@@ -171,7 +184,8 @@ export async function stageImport(input: StageInput): Promise<StageResult> {
   }
 
   const now = new Date();
-  const profiles = profileColumns(table, now);
+  const turn = takeTurns();
+  const profiles = await profileInTurns(table, now);
   const settled = settleColumns(mapping, profiles, input.choices);
   // The screen asks the same questions, but it is this check that holds: a
   // file is never read by guessing at a word or a date order.
@@ -209,6 +223,7 @@ export async function stageImport(input: StageInput): Promise<StageResult> {
   const groups = new Map<string, RowReading[]>();
   const unusable: { row: RowReading; problems: string[] }[] = [];
   for (const [index, raw] of table.rows.entries()) {
+    await turn();
     const rowNumber = table.rowNumbers[index];
     rawByNumber.set(rowNumber, raw);
     const row = readRow(raw, settled.columns, rowNumber, now);
@@ -226,6 +241,7 @@ export async function stageImport(input: StageInput): Promise<StageResult> {
   // In order of who they are rather than where they sit, so that sorting the
   // same export differently never changes the outcome.
   for (const matchKey of [...groups.keys()].sort()) {
+    await turn();
     const group = groups.get(matchKey)!;
     const result = combineRows(group);
     if (!result.ok) {
@@ -262,7 +278,9 @@ export async function stageImport(input: StageInput): Promise<StageResult> {
     return { ...found, addressShared };
   };
 
-  const matched = accounts.flatMap((row) => {
+  const matched: Matched[] = [];
+  for (const row of accounts) {
+    await turn();
     const { account: existing, unclear, addressShared } = accountOf(row.matchKey, emailOn(row), row);
     if (unclear) {
       const problem =
@@ -272,7 +290,7 @@ export async function stageImport(input: StageInput): Promise<StageResult> {
           : `Row has no username, and another row in this file is the account with this address. It may be ` +
             `part of that one.`;
       for (const rowNumber of row.rowNumbers) refuseRow(rowNumber, [problem], unclear);
-      return [];
+      continue;
     }
     if (existing) {
       rowOf.set(existing.id, row);
@@ -318,8 +336,8 @@ export async function stageImport(input: StageInput): Promise<StageResult> {
       recordId: existing?.id ?? null,
       personId: existing?.personId ?? null,
     };
-    return [{ row, existing, settledRow, diff, changes, addressShared, claim }];
-  });
+    matched.push({ row, existing, settledRow, diff, changes, addressShared, claim });
+  }
 
   // --- Find out whose each one is ---------------------------------------------
   // An account somebody has already linked stays linked. The address is only
@@ -328,6 +346,7 @@ export async function stageImport(input: StageInput): Promise<StageResult> {
   let suggestedPersons = 0;
   const owners = await findOwners(matched.map((m) => m.claim), people, matcher, settings.fuzzyMatchThreshold);
   for (const [i, { row, existing, settledRow, diff, changes, addressShared, claim }] of matched.entries()) {
+    await turn();
     const { matched: matchedPersonId, suggested, unclear, samePerson, notes } = owners[i];
     const { personId: currentPersonId, email, emailHeld } = claim;
     const pointsTo = matchedPersonId ?? suggested?.personId;
@@ -516,7 +535,7 @@ export async function stageImport(input: StageInput): Promise<StageResult> {
       }),
     );
     return created;
-  });
+  }, LONG_WRITE);
 
   return {
     ok: true,

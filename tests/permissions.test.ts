@@ -7,11 +7,23 @@ import * as leavers from "@/app/actions/leavers";
 import * as people from "@/app/actions/people";
 import * as records from "@/app/actions/records";
 import * as reviews from "@/app/actions/reviews";
+import * as staff from "@/app/actions/staff";
 import * as vendors from "@/app/actions/vendors";
 import { GET as registerExport } from "@/app/api/export/register/route";
-import { ACCOUNT_FIELDS, fingerprint, PERSON_FIELDS, VENDOR_FIELDS } from "@/lib/edits";
+import {
+  ACCOUNT_FIELDS,
+  ANSWER_FIELDS,
+  fingerprint,
+  LEAVER_FIELDS,
+  PERSON_FIELDS,
+  shownAnswer,
+  VENDOR_FIELDS,
+} from "@/lib/edits";
 import { stageImport } from "@/lib/import/stage";
 import { openLeaverCase } from "@/lib/leaver";
+import { getSettings, SETTINGS_FIELDS } from "@/lib/settings";
+import { loadStaffList, planStaffList } from "@/lib/staff/check";
+import { toDay } from "@/lib/staff/read";
 import { CSV_V1, STANDARD_MAPPING, TEST_USER, makeVendor, press, prisma, resetDatabase } from "./helpers";
 
 /**
@@ -40,13 +52,18 @@ type Try = {
 };
 
 const PASSWORD = "correct horse battery";
+const STAFF_LIST = {
+  text: "Work Email,Leaver\nlou@wosg.example,Yes",
+  mapping: { "Work Email": "email", Leaver: "status" },
+  listDate: toDay(new Date()),
+};
 const ACTIONS: Record<string, Try> = {
   createAppUser: { action: admin.createAppUser, who: "admin", fields: () => ({ email: "new@wosg.example", fullName: "New", role: "ADMIN", password: PASSWORD }) },
   setUserRole: { action: admin.setUserRole, who: "admin", fields: ({ user }) => ({ userId: user, role: "ADMIN" }) },
   toggleUserActive: { action: admin.toggleUserActive, who: "admin", fields: ({ user }) => ({ userId: user }) },
   resetUserPassword: { action: admin.resetUserPassword, who: "admin", fields: ({ user }) => ({ userId: user, password: PASSWORD }) },
   unlockAccount: { action: admin.unlockAccount, who: "admin", fields: ({ user }) => ({ userId: user }) },
-  saveAppSettings: { action: admin.saveAppSettings, who: "admin", fields: () => ({ dormantMonths: "3" }) },
+  saveAppSettings: { action: admin.saveAppSettings, who: "admin", fields: ({ seen }) => ({ seen: seen.settings, dormantMonths: "3" }) },
   runDailyJobNow: { action: () => admin.runDailyJobNow(), who: "admin", fields: () => ({}) },
 
   inspectUpload: { action: (form) => imports.inspectUpload({}, form), who: "vendor", fields: ({ vendorId }) => ({ vendorId, pasted: CSV_V1 }) },
@@ -57,8 +74,8 @@ const ACTIONS: Record<string, Try> = {
   commitStagedBatch: { action: imports.commitStagedBatch, who: "vendor", fields: ({ batchId }) => ({ batchId }) },
   discardStagedBatch: { action: imports.discardStagedBatch, who: "vendor", fields: ({ batchId }) => ({ batchId }) },
 
-  startLeaverCase: { action: leavers.startLeaverCase, who: "writer", fields: ({ staff }) => ({ personId: staff }) },
-  saveLeaverAction: { action: leavers.saveLeaverAction, who: "writer", fields: ({ leaverAction }) => ({ actionId: leaverAction, action: "REMOVED" }) },
+  startLeaverCase: { action: leavers.startLeaverCase, who: "writer", fields: ({ staff, seen }) => ({ personId: staff, seen: seen.leaver }) },
+  saveLeaverAction: { action: leavers.saveLeaverAction, who: "writer", fields: ({ leaverAction, seen }) => ({ actionId: leaverAction, seen: seen.line, action: "REMOVED" }) },
   finishLeaverCase: { action: leavers.finishLeaverCase, who: "writer", fields: ({ finished }) => ({ caseId: finished }) },
 
   createPerson: { action: people.createPerson, who: "writer", fields: () => ({ fullName: "Somebody New" }) },
@@ -75,8 +92,14 @@ const ACTIONS: Record<string, Try> = {
   refreshFlags: { action: () => records.refreshFlags(), who: "writer", fields: () => ({}) },
 
   openReviewCycle: { action: reviews.openReviewCycle, who: "admin", fields: () => ({ name: "Q1", dueAt: "2027-03-31" }) },
-  recordReviewOutcome: { action: reviews.recordReviewOutcome, who: "vendor", fields: ({ item }) => ({ itemId: item, outcome: "REMOVE" }) },
+  recordReviewOutcome: { action: reviews.recordReviewOutcome, who: "vendor", fields: ({ item, seen }) => ({ itemId: item, seen: seen.item, outcome: "REMOVE" }) },
   closeReviewCycle: { action: reviews.closeReviewCycle, who: "admin", fields: ({ cycle }) => ({ cycleId: cycle, force: "1" }) },
+
+  inspectStaffList: { action: (form) => staff.inspectStaffList({}, form), who: "admin", fields: () => ({ pasted: STAFF_LIST.text }) },
+  compareStaffList: { action: (form) => staff.compareStaffList({}, form), who: "admin", fields: () => ({ ...STAFF_LIST, mapping: JSON.stringify(STAFF_LIST.mapping) }) },
+  answerStaffList: { action: staff.answerStaffList, who: "admin", fields: ({ check }) => ({ ...check, decision: "CONTRACTOR" }) },
+  applyStaffListCheck: { action: staff.applyStaffListCheck, who: "admin", fields: ({ check }) => check },
+  discardStaffListCheck: { action: staff.discardStaffListCheck, who: "admin", fields: ({ check }) => check },
 
   createVendor: { action: vendors.createVendor, who: "admin", fields: () => ({ name: "New vendor" }) },
   updateVendor: { action: vendors.updateVendor, who: "vendor", fields: ({ vendorId, seen }) => ({ id: vendorId, seen: seen.vendor, name: "Theirs", notes: "changed" }) },
@@ -88,8 +111,8 @@ const ACTIONS: Record<string, Try> = {
 
 /** Signing in and out, and saved views, which are everybody's own. */
 const FOR_ANYBODY = ["signIn", "signOut", "saveView", "deleteView"];
-/** It only reads a file and says what is in it. */
-const CHANGES_NOTHING = "inspectUpload";
+/** These only read a file and say what is in it. */
+const CHANGES_NOTHING = ["inspectUpload", "inspectStaffList"];
 
 /** One of everything there is to change, at a vendor the signed-in user does not look after. */
 async function estate() {
@@ -105,26 +128,38 @@ async function estate() {
     data: { name: "Q4", type: "QUARTERLY", dueAt: new Date("2026-12-31"), openedById: TEST_USER.id },
   });
   const item = await prisma.reviewItem.create({ data: { cycleId: cycle, accessRecordId: id } });
-  const open = await openLeaverCase({ personId: leaver, user: TEST_USER });
-  const finished = await openLeaverCase({ personId: copy, user: TEST_USER });
+  const open = (await openLeaverCase({ personId: leaver, user: TEST_USER }))!;
+  const finished = (await openLeaverCase({ personId: copy, user: TEST_USER }))!;
   const staged = await stageImport({
     vendorId, instanceId: null, sourceFilename: "f.csv", text: CSV_V1, mapping: STANDARD_MAPPING, userId: TEST_USER.id,
   });
   if (!staged.ok) throw new Error(staged.errors.join());
+  await prisma.person.create({ data: { fullName: "Lou Reed", primaryEmail: "lou@wosg.example" } });
+  const list = await loadStaffList({
+    ...STAFF_LIST, sourceFilename: "staff.csv", choices: {}, onlyCurrentStaff: false, userId: TEST_USER.id,
+  });
+  if (!list.ok) throw new Error(list.errors.join());
+  const check = await planStaffList(await prisma.staffListCheck.findUniqueOrThrow({ where: { id: list.checkId } }));
   const account = await prisma.accessRecord.update({ where: { id }, data: { flags: ["not worked out yet"] } });
+  const details = await prisma.person.findUniqueOrThrow({ where: { id: staff } });
 
   return {
     vendorId, leaver, copy, staff, cycle, id,
     // What each form was drawn from. Without it a save is refused whoever sends it.
     seen: {
       account: fingerprint(account, ACCOUNT_FIELDS),
-      person: fingerprint(await prisma.person.findUniqueOrThrow({ where: { id: staff } }), PERSON_FIELDS),
+      person: fingerprint(details, PERSON_FIELDS),
+      leaver: fingerprint(details, LEAVER_FIELDS),
+      settings: fingerprint(await getSettings(), SETTINGS_FIELDS),
+      line: fingerprint(shownAnswer("PENDING", "", account), ANSWER_FIELDS),
+      item: fingerprint(shownAnswer(null, "", account), ANSWER_FIELDS),
       vendor: fingerprint(await prisma.vendor.findUniqueOrThrow({ where: { id: vendorId } }), VENDOR_FIELDS),
     },
     item: item.id,
     leaverAction: (await prisma.leaverAction.findFirstOrThrow({ where: { caseId: open.id } })).id,
     finished: finished.id,
     batchId: staged.batchId,
+    check: { checkId: list.checkId, chosen: check.people[0].id, key: check.key },
     row: (await prisma.stagedRow.findFirstOrThrow()).id,
     missing: (await prisma.disappearedCandidate.findFirstOrThrow()).id,
     instance: (await prisma.vendorInstance.create({ data: { vendorId, name: "UK" } })).id,
@@ -174,8 +209,8 @@ describe.each(Object.entries(ACTIONS))("%s", (name, { action, fields, who }) => 
 
     // It is only worth knowing that nothing changed if something could have.
     role = "ADMIN";
-    await press(action, fields(at));
-    if (name !== CHANGES_NOTHING) expect(await everything()).not.toEqual(before);
+    expect(await press(action, fields(at)) ?? "").not.toContain("problem=");
+    if (!CHANGES_NOTHING.includes(name)) expect(await everything()).not.toEqual(before);
   });
 });
 

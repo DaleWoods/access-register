@@ -16,6 +16,7 @@ import { RecordForm } from "./record-form";
 import { MatchPersonPanel } from "./match-person";
 import { HistoryTable } from "@/components/history-table";
 import { SavedNotice } from "@/components/saved-notice";
+import { flagNewLeavers } from "@/lib/flags";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,7 @@ export default async function RecordPage({
   const query = await searchParams;
   const user = await requireUser();
 
+  await flagNewLeavers();
   const record = await prisma.accessRecord.findUnique({
     where: { id },
     include: {
@@ -111,7 +113,7 @@ export default async function RecordPage({
         </div>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2">
           <RecordForm record={record} instances={record.vendor.instances} editable={editable} />
         </div>

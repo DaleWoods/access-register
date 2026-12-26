@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { inParts, type Tx } from "@/lib/db";
 import type { StagedCanonical } from "@/lib/import/stage";
+import { pathAfter, readPages, type SectionPages } from "@/lib/section-pages";
 
 /**
  * How the import preview is divided up, shared by the page that shows it and
@@ -128,36 +129,19 @@ async function withOthers(db: Rows, batchId: string, where: Where, emails?: stri
 // ---------------------------------------------------------------------------
 
 /** Which page of each section is showing. */
-export type PreviewView = Record<Section, number>;
+export type PreviewView = SectionPages<Section>;
 
-export function readView(get: (key: string) => string | null | undefined): PreviewView {
-  return Object.fromEntries(
-    SECTION_KEYS.map((key) => {
-      const page = Number(get(key));
-      return [key, Number.isSafeInteger(page) && page > 1 ? page : 1];
-    }),
-  ) as PreviewView;
+export function readView(
+  get: (key: string) => string | null | undefined,
+  within: { rowsIn: (section: Section) => number; size: number },
+): PreviewView {
+  return readPages(SECTION_KEYS, get, within);
 }
 
-export function viewQuery(view: PreviewView): string {
-  return new URLSearchParams(
-    SECTION_KEYS.filter((key) => view[key] > 1).map((key) => [key, String(view[key])]),
-  ).toString();
-}
-
-/**
- * Back to the preview, on the same page of every section. Without this, each
- * click on page four of the new accounts sent the person back to page one.
- */
 export function previewPath(
   batchId: string,
   formData: FormData,
   problem?: { code: string; row?: string },
 ): string {
-  const sent = new URLSearchParams(String(formData.get("view") ?? ""));
-  const params = new URLSearchParams(viewQuery(readView((key) => sent.get(key))));
-  if (problem) params.set("problem", problem.code);
-  if (problem?.row) params.set("at", problem.row);
-  const query = params.toString();
-  return `/import/${batchId}${query ? `?${query}` : ""}`;
+  return pathAfter(`/import/${batchId}`, SECTION_KEYS, formData, problem);
 }

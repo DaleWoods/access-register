@@ -24,10 +24,10 @@ const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   experimental: {
-    serverActions: {
-      // CSV exports and evidence uploads travel through server actions.
-      bodySizeLimit: "25mb",
-    },
+    // Exports and evidence files travel through server actions, and may be up to
+    // 10 MB. Middleware has a limit of its own, and cuts short whatever is longer.
+    serverActions: { bodySizeLimit: "12mb" },
+    middlewareClientMaxBodySize: "12mb",
   },
   async headers() {
     return [{ source: "/:path*", headers: SECURITY_HEADERS }];

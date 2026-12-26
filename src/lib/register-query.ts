@@ -1,4 +1,5 @@
-import type { Prisma } from "@prisma/client";
+import type { EmployeeStatus, Prisma } from "@prisma/client";
+import { peopleWithStatus } from "@/lib/flags";
 
 /**
  * Turns the register list-view querystring into a Prisma query.
@@ -83,7 +84,6 @@ export type RegisterFilters = {
   orderBy: Prisma.AccessRecordOrderByWithRelationInput[];
   sort: string;
   dir: "asc" | "desc";
-  page: number;
   pageSize: number;
 };
 
@@ -147,7 +147,7 @@ export function buildRegisterQuery(
   const employeeStatuses = many(params, "employeeStatus");
   if (employeeStatuses.length) {
     and.push({
-      person: { employeeStatus: { in: employeeStatuses as Prisma.EnumEmployeeStatusFilter["in"] } },
+      person: { OR: employeeStatuses.map((status) => peopleWithStatus(status as EmployeeStatus)) },
     });
   }
 
@@ -189,7 +189,6 @@ export function buildRegisterQuery(
   // without something unique at the end some would be on two pages and some on none.
   const orderBy = [...buildOrderBy(sort, dir), { id: "asc" as const }];
 
-  const page = Math.max(1, Number.parseInt(one(params, "page") ?? "1", 10) || 1);
   const pageSize = Math.min(
     500,
     Math.max(10, Number.parseInt(one(params, "pageSize") ?? "50", 10) || 50),
@@ -200,7 +199,6 @@ export function buildRegisterQuery(
     orderBy,
     sort,
     dir,
-    page,
     pageSize,
   };
 }

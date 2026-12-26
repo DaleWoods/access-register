@@ -3,13 +3,13 @@ import { prisma, type Tx } from "@/lib/db";
 import {
   actorFrom,
   newCorrelationId,
-  recordChanges,
   recordCreate,
+  recordDiff,
   recordEvent,
   type AuditContext,
 } from "@/lib/audit";
-import { ANSWER_FIELDS, isOutOfDate, shownAnswer } from "@/lib/edits";
-import { refreshFlagsForRecords } from "@/lib/flags";
+import { ANSWER_FIELDS, isOutOfDate, LEAVER_FIELDS, shownAnswer } from "@/lib/edits";
+import { refreshFlagsForPeople, refreshFlagsForRecords, startOfDay } from "@/lib/flags";
 import { followAnswer } from "@/lib/removal";
 
 /**
@@ -65,79 +65,72 @@ export async function addMissingAccounts(
   });
 }
 
+/**
+ * Mark them as Left, and open a case for the accounts they hold. If they have one open
+ * already, that is it. Null, with nothing saved, if their record has been merged into
+ * another since: that one has their accounts, and may have more. The same if this came
+ * from a page that was out of date: a staff list can have given their leave date since.
+ */
 export async function openLeaverCase(args: {
   personId: string;
   user: Actor;
   notes?: string;
-  markAsLeft?: boolean;
   leaveDate?: Date | null;
-}) {
-  const { personId, user } = args;
-  const markAsLeft = args.markAsLeft ?? true;
+  /** What the page was drawn from, if it came from one. */
+  seen?: FormDataEntryValue | null;
+}): Promise<LeaverCase | null> {
+  const { personId, user, seen } = args;
   const context = contextFor(user);
 
-  const person = await prisma.person.findUnique({ where: { id: personId } });
-  if (!person) throw new Error("Person not found");
-
-  const existingOpen = await prisma.leaverCase.findFirst({
-    where: { personId, status: "OPEN" },
-  });
-  if (existingOpen) return existingOpen;
-
-  // Every account, every vendor.
-  const records = await prisma.accessRecord.findMany({
-    where: { personId },
-    select: { id: true, accountStatus: true },
-  });
-
   const leaverCase = await prisma.$transaction(async (tx) => {
-    const created = await tx.leaverCase.create({
-      data: {
-        personId,
-        openedById: user.id,
-        notes: args.notes ?? "",
-      },
+    // Written to first, unchanged, so that pressing the button twice opens one case.
+    const person = await tx.person.update({ where: { id: personId }, data: { id: personId } });
+    if (person.mergedIntoId) return null;
+
+    // A staff list can have marked them as Left without saying when, so a day that
+    // is given here counts whatever their status was.
+    const otherwise = person.employeeStatus === "LEFT" ? null : startOfDay(new Date());
+    const left = {
+      employeeStatus: "LEFT" as const,
+      leaveDate: args.leaveDate ?? person.leaveDate ?? otherwise,
+      // Why they were not on the staff list is no longer a question.
+      missingFromStaffListSince: null,
+    };
+    if (seen !== undefined && isOutOfDate(seen, person, left, LEAVER_FIELDS)) return null;
+    await tx.person.update({ where: { id: personId }, data: left });
+    await recordDiff({
+      db: tx,
+      entityType: "Person",
+      entityId: personId,
+      context,
+      before: person as unknown as Record<string, unknown>,
+      after: left,
+      fields: Object.keys(left),
     });
 
-    if (records.length) {
-      await tx.leaverAction.createMany({ data: records.map((r) => newLine(created.id, r)) });
-    }
+    const open = await tx.leaverCase.findFirst({ where: { personId, status: "OPEN" } });
+    if (open) return open;
 
-    if (markAsLeft && person.employeeStatus !== "LEFT") {
-      await tx.person.update({
-        where: { id: personId },
-        data: {
-          employeeStatus: "LEFT",
-          leaveDate: args.leaveDate ?? person.leaveDate ?? new Date(),
-        },
-      });
-      await recordChanges({
-        db: tx,
-        entityType: "Person",
-        entityId: personId,
-        context,
-        changes: [
-          {
-            field: "employeeStatus",
-            oldValue: person.employeeStatus,
-            newValue: "LEFT",
-          },
-        ],
-      });
-    }
-
+    // Every account, every vendor.
+    const accounts = await tx.accessRecord.findMany({
+      where: { personId },
+      select: { id: true, accountStatus: true },
+    });
+    const created = await tx.leaverCase.create({
+      data: { personId, openedById: user.id, notes: args.notes ?? "" },
+    });
+    await tx.leaverAction.createMany({ data: accounts.map((account) => newLine(created.id, account)) });
     await recordCreate({
       db: tx,
       entityType: "LeaverCase",
       entityId: created.id,
       context,
-      summary: `leaver case opened for ${person.fullName} covering ${records.length} account(s)`,
+      summary: `leaver case opened for ${person.fullName} covering ${accounts.length} account(s)`,
     });
-
     return created;
   });
 
-  await refreshFlagsForRecords(records.map((r) => r.id));
+  await refreshFlagsForPeople([personId]);
   return leaverCase;
 }
 

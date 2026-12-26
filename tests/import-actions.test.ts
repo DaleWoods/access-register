@@ -210,6 +210,13 @@ describe("loading a file", () => {
     expect((await upload(vendor.id, "")).error).toContain("Upload a CSV or Excel file");
   });
 
+  it("refuses more than can be sent back from the next screen, and says what to do", async () => {
+    const vendor = await makeVendor();
+    const megabytes = (n: number) => `username,notes\n${`a,${"x".repeat(1024 * 1024 - 3)}\n`.repeat(n)}`;
+    expect((await upload(vendor.id, megabytes(11))).error).toMatch(/holds 12 MB, and no more than 10 MB.*Leave out the columns/);
+    expect((await upload(vendor.id, megabytes(9))).error).toBeUndefined();
+  });
+
   it("asks which to use when there is a file and something pasted as well", async () => {
     const vendor = await makeVendor();
     const form = new FormData();

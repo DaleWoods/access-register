@@ -213,12 +213,21 @@ describe("workbooks that would use up the server's memory", () => {
     expect(reading).toMatchObject({ ok: false, error: expect.stringContaining("Save the sheet you need as CSV") });
   });
 
+  it("holds a workbook to the same limit as a text file", async () => {
+    const bytes = await workbook([["user"], ...Array.from({ length: 5_100 }, (_, i) => [`user${i}`])]);
+    expect(await readTableFile(bytes)).toMatchObject({ ok: false, error: expect.stringContaining("more than 5,000 rows") });
+    expect(await readTableFile(bytes, 20_000)).toMatchObject({ ok: true });
+  });
+
   it("refuses more rows or columns than it could hold", () => {
     expect(parseTable(`user\n${"a\n".repeat(5_000)}`)).toMatchObject({ errors: [], rows: { length: 5_000 } });
     // Blank lines count too: past the limit nothing is read, so none of it can be said to be blank.
     for (const lines of ["a\n".repeat(5_100), `${"\n".repeat(5_100)}a\n`]) {
       expect(parseTable(`user\n${lines}`).errors[0]).toContain("more than 5,000 rows");
     }
+    // A list that may be longer says so, and has a limit of its own.
+    expect(parseTable(`user\n${"a\n".repeat(6_000)}`, 6_000)).toMatchObject({ errors: [], rows: { length: 6_000 } });
+    expect(parseTable(`user\n${"a\n".repeat(6_100)}`, 6_000).errors[0]).toContain("more than 6,000 rows");
     const wide = Array.from({ length: 16_000 }, () => "x").join(",");
     expect(parseTable(`${wide}\n${wide.replaceAll("x", "1")}\n`).errors[0]).toContain("16000 columns wide");
   });

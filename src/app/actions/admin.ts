@@ -7,11 +7,13 @@ import { prisma } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth/guards";
 import { hashPassword } from "@/lib/auth/session";
 import { actorFrom, newCorrelationId, recordCreate, recordDiff, recordEvent } from "@/lib/audit";
-import { saveSettings } from "@/lib/settings";
+import { isOutOfDate } from "@/lib/edits";
+import { getSettings, saveSettings, SETTINGS_FIELDS } from "@/lib/settings";
 import { refreshAllFlags } from "@/lib/flags";
 import { runDailyDigest } from "@/lib/notifications/digest";
 import { emailConfigured } from "@/lib/notifications/email";
 import { captureSnapshot } from "@/lib/snapshots";
+import { forgetOldNames } from "@/lib/staff/check";
 
 /** Admin-only user and settings management. Changes are audited like any other. */
 
@@ -156,7 +158,7 @@ export async function unlockAccount(formData: FormData): Promise<void> {
 export async function saveAppSettings(formData: FormData): Promise<void> {
   await requireAdmin();
 
-  await saveSettings({
+  const settings = {
     dormantMonths: Math.max(1, Number.parseInt(String(formData.get("dormantMonths") ?? "12"), 10) || 12),
     expiryWindowDays: Math.max(
       1,
@@ -171,7 +173,11 @@ export async function saveAppSettings(formData: FormData): Promise<void> {
       1,
       Number.parseInt(String(formData.get("reviewDueSoonDays") ?? "7"), 10) || 7,
     ),
-  });
+  };
+  if (isOutOfDate(formData.get("seen"), await getSettings(), settings, SETTINGS_FIELDS)) {
+    redirect("/admin?problem=changed");
+  }
+  await saveSettings(settings);
 
   // Thresholds changed, so every derived flag needs recomputing.
   await refreshAllFlags();
@@ -183,9 +189,9 @@ export async function saveAppSettings(formData: FormData): Promise<void> {
 }
 
 /**
- * Runs exactly what the daily GitHub Actions trigger runs — record a snapshot,
- * then send the digest — so an admin can check it works without waiting for
- * the schedule or wiring up the cron caller first.
+ * Runs exactly what the daily GitHub Actions trigger runs — clear out old staff
+ * list names, record a snapshot, then send the digest — so an admin can check
+ * it works without waiting for the schedule or wiring up the cron caller first.
  *
  * Deliberately not gated on email being configured: the snapshot half is what
  * builds trend history, it can never be backfilled, and it is useful on its
@@ -194,6 +200,7 @@ export async function saveAppSettings(formData: FormData): Promise<void> {
 export async function runDailyJobNow(): Promise<void> {
   await requireAdmin();
 
+  await forgetOldNames();
   await captureSnapshot();
 
   if (!emailConfigured()) {

@@ -43,7 +43,8 @@ Seeded sign-ins (password `Password123!` for all three):
 | `owner@wosg.example` | Vendor owner (owns Adyen and Jira) |
 | `auditor@wosg.example` | Auditor — read-only |
 
-Sample vendor exports to import are in [`sample-data/`](./sample-data).
+Sample vendor exports to import, and a staff list to check them against, are in
+[`sample-data/`](./sample-data).
 
 ### Tests
 
@@ -52,6 +53,8 @@ createdb access_register_test
 DATABASE_URL="postgresql://…/access_register_test" npx prisma migrate deploy
 npm test
 ```
+
+Run the second line again whenever a migration has been added: `npm test` does not do it for you.
 
 The suite runs against a real PostgreSQL database — the append-only trigger and the transactional
 import cannot be meaningfully tested against a mock. It points at `access_register_test` by
@@ -78,18 +81,18 @@ Every clause of [the brief](./docs/requirements.md), what happened to it, and wh
 | 3.2 | Filter and sort on **every** field; saved views | ✅ | `lib/register-query.ts`, shared verbatim with the exports so a download always matches the screen |
 | 3.2 | "N/A – not exposed" as a state distinct from blank, visible and filterable | ✅ | `FieldState` column beside each optional date; see [the decision](#blank-and-na--not-exposed-are-different-things) |
 | 3.3 | One Person per human; cross-vendor view of their whole footprint | ✅ | `/people/[id]` — queries by `personId` with no vendor filter |
-| 3.3 | Manual merge and split of Persons | ✅ | `mergePeople()` in `actions/people.ts`, which tombstones rather than deletes, and refuses while the two records disagree about whether somebody has left; an account is split off with Unlink on its own page, `linkRecordToPerson()` in `actions/records.ts` |
+| 3.3 | Manual merge and split of Persons | ✅ | `mergePeople()` in `actions/people.ts`, which tombstones rather than deletes, and refuses while the two records disagree about whether somebody has left, or have different HR references; an account is split off with Unlink on its own page, `linkRecordToPerson()` in `actions/records.ts` |
 | 3.4 | Import: upload → saved mapping → staging → **diff preview** (new / changed / disappeared) → commit | ✅ | `lib/import/`, `/import`. Tested against awkward files in `tests/import-reading.test.ts`, `import-files.test.ts` and `import-safety.test.ts`, and against months of random ones in `import-outcome.test.ts` |
 | 3.4 | Imports idempotent — re-importing the same file changes nothing | ✅ | Acceptance test AC1, and again with the rows in a different order |
 | 3.5 | Match by email first, fuzzy name as fallback; never silently guess | ✅ | `lib/matching.ts`. Fuzzy hits are suggestions with a score that a human accepts. An account already linked to somebody is never moved by an import unless a person says so |
-| 3.6 | HR reconciliation: import an active-employee list | ⬜ | Brief marks it later-phase. See [What is pending](#what-is-pending) |
-| 3.6 | "Leavers with access" report | ✅ | Works off `employeeStatus`; the dashboard's headline figure and a register filter |
+| 3.6 | HR reconciliation: import an active-employee list | ✅ | Later-phase in the brief, now built. `lib/staff/`, `/people/staff-list`. Takes any list with a work email or employee number, from HR or Microsoft 365. Tested in `tests/staff-list*.test.ts` |
+| 3.6 | "Leavers with access" report: every active account whose holder has left or is not on the HR list | ✅ | The dashboard's headline figure and a register filter. Counts anybody marked Left or whose leave date has passed. One deviation: somebody who is only missing from the list is reported separately, as "Not on staff list" — see [the decision](#being-missing-from-a-staff-list-is-a-question-not-an-answer) |
 | 3.7 | `dormant` after N months (configurable, default 12) | ✅ | `lib/flags.ts`; N is the `dormantMonths` setting |
 | 3.7 | Vendors not exposing last login → `unverifiable`, never `dormant` | ✅ | Acceptance test AC4 |
 | 3.7 | Upcoming account/password expiry within a configurable window | ✅ | `expiringSoon` / `expired` flags; window is `expiryWindowDays` |
 | 3.8 | Leaver workflow: every account as a checklist, evidence + timestamp, one report | ✅ | `lib/leaver.ts`, `/leavers`; acceptance test AC7. A case cannot close while an account linked to them since it was opened is unanswered. Changing a Removed answer puts the account back, here and in a review, unless another answer still says it is gone: `lib/removal.ts` |
 | 3.9 | Review cycles: open, assign per vendor owner, keep/downgrade/remove + notes, progress, exportable close | ✅ | `actions/reviews.ts`, `/reviews` |
-| 3.9 | Challenge prompts — dormant, no justification, permission above role, never reviewed | ✅ | `lib/review-challenges.ts`, all four plus unverifiable and leaver |
+| 3.9 | Challenge prompts — dormant, no justification, permission above role, never reviewed | ✅ | `lib/review-challenges.ts`, all four plus unverifiable, leaver and not on the latest staff list |
 | 3.10 | Append-only audit of every change; history per record and per person | ✅ | `lib/audit.ts`; immutability is [a database trigger](#the-audit-log-cannot-be-edited-even-from-psql), not a convention |
 | 3.11 | Dashboard: per-vendor active/removed, dormant, unmatched, leavers, overdue review, upcoming expiries | ✅ | `/` — and now split into worklist vs assurance, with trends |
 | 3.11 | Export any view to CSV/Excel | ✅ | `lib/export.ts`; every role including auditors. Each list and its export share one query, in `lib/register-query.ts` or `lib/list-queries.ts`, so a download holds what is on screen |
@@ -136,10 +139,12 @@ Added because the work called for it, not because it was asked for:
 | **Per-vendor data freshness** | A register is only as current as its last upload, and nothing surfaced a vendor nobody had exported in six months |
 | **Excel uploads** | Most vendor screens export `.xlsx`, and converting by hand is where dates get silently rewritten |
 | **Questions about what a file means** | A US export read day first, or "Deactivated" read as Active, is a wrong fact in an audit record. See [the decision](#what-a-file-leaves-unclear-is-asked-never-assumed) |
-| **Refusing to save an out-of-date page** | Saving a form writes every box on it. A page left open while an import ran put the old details back, and could make a removed account live again. The same goes for an answer in a review or a leaver case. `lib/edits.ts` |
+| **Refusing to save an out-of-date page** | Saving a form writes every box on it. A page left open while an import ran put the old details back, and could make a removed account live again. The same goes for the settings, starting a leaver case, and an answer in a review or a leaver case. `lib/edits.ts` |
+| **Leave dates that act by themselves** | Somebody whose leave date has passed counts as having left from the next day, on every screen, instead of when somebody remembers to change their status |
+| **A prompt when the staff list is old** | The leaver figure is only as good as the last list. After 35 days the dashboard asks for another, and it always says how many people the last one did not cover |
 | **"Removed but still listed" flag** | An account everybody believes is gone, and is not, is the one thing a register must not stay quiet about |
 | **In-app user guide** (`/guide`) | A standing request from the repo owner; kept in step with the app by `tests/user-guide.test.ts` |
-| **Schema additions** | `VendorGrant` (a vendor can have more than one owner), `SavedView`, `LeaverCase`/`LeaverAction`/`EvidenceFile`, `DisappearedCandidate`, `StagedRow`, `AppSetting`, `LoginAttempt`, `NotificationLog`, `RegisterSnapshot`, and a `FieldState` column beside each optional date to make §3.2's N/A rule representable |
+| **Schema additions** | `VendorGrant` (a vendor can have more than one owner), `SavedView`, `LeaverCase`/`LeaverAction`/`EvidenceFile`, `DisappearedCandidate`, `StagedRow`, `AppSetting`, `LoginAttempt`, `NotificationLog`, `RegisterSnapshot`, `StaffListCheck`/`StaffListPerson`, and a `FieldState` column beside each optional date to make §3.2's N/A rule representable |
 
 ---
 
@@ -153,15 +158,14 @@ already made — each is simply not done yet.
 | **Microsoft Entra SSO** | §1, Phase 2 | Needs WOSG's own Azure tenant and an app registration, which only the customer can create. `createSession()` already takes a user and issues the cookie, so this is the OIDC code exchange and a callback route. Env scaffolding is in `.env.example` |
 | **Vendor owner limits on people, leavers and the audit trail** | §1 | The other screens check which vendors somebody owns; these three do not. A vendor owner can read every account there, and can mark any account in a leaver case Removed. Needs the same check added. It matters as soon as a vendor owner signs in to a register holding real data |
 | **Opening evidence files** | §3.8 | Files attached to a leaver case are stored and listed by name, but there is no way to open one. Needs a download route, and somewhere permanent to keep the files — see [Before you put real data in](#before-you-put-real-data-in) |
-| **HR reconciliation import** | §3.6, Phase 2 | The biggest remaining *data-quality* gap. `hrReference` and the Left/Unknown statuses exist and the leavers report works off them, but employee status is set by hand — so the leaver flag is only as good as somebody remembering. Needs a bulk import of an HR active-employee list |
 | **Defined retention policy** | §4 | Not defined, so not implemented. The audit trail and removed accounts grow without bound, which is currently the *safe* direction for an audit tool. Needs a policy decision from WOSG first, then a documented, audited expiry job |
 | **Backup schedule** | §4 | A setting on the database provider rather than code. Not yet configured |
 | **Vendor API pulls** | §3, Phase 3 | Explicitly a spot-check against the manual truth, not a live feed |
 | **Alerting on repeated login lockouts** | — | The daily digest covers register conditions, not security events. Small to add now the email path exists |
 | **Advanced dashboards** | Phase 3 | The trend chart and assurance split are a first cut; per-vendor trends and longer-range reporting would follow |
 
-Phase status against §6: **MVP complete.** **Phase 2** is review cycles ✅ and notifications ✅,
-with HR reconciliation ⬜ and Entra SSO ⬜ outstanding. **Phase 3** not started.
+Phase status against §6: **MVP complete.** **Phase 2** is review cycles ✅, notifications ✅ and HR
+reconciliation ✅, with Entra SSO ⬜ outstanding. **Phase 3** not started.
 
 ---
 
@@ -304,6 +308,8 @@ password and break authentication.
   and removed accounts currently grow without bound — the safe direction for an
   audit tool, but a decision somebody has to actually take before real personal
   data goes in. See [What is pending](#what-is-pending).
+- **Load a staff list as soon as the vendors are in**, and then once a month. Until the first one,
+  the register only knows that somebody has left if a person has said so.
 - Run the daily job once (Admin → **Run daily job now**) so trend history starts
   accumulating. It cannot be backfilled, so every day it is not running is a day
   missing from the chart permanently.
@@ -437,6 +443,26 @@ before the import can be committed. Either it is put back as live, or it stays R
 flagged `removed_still_listed` until an import no longer lists it. The preview shows who marked it
 Removed and when, and says so in red if it has been signed in to since.
 
+### Being missing from a staff list is a question, not an answer
+
+The brief asks for one report of accounts whose holder has left or is not on the HR list. The two are
+kept apart here. Somebody the list says has left is marked as Left once a person applies it, and joins
+the leavers with access. Somebody it does not mention is flagged `not_on_staff_list` instead, because
+a list leaves people out for reasons that have nothing to do with leaving: they are a contractor, they
+are on another payroll, or HR has them under a different address. Calling them all leavers would bury
+the real ones. Both are on the dashboard, and the second needs an answer: they have left, they are not
+staff, or they still work here, with a reason.
+
+People are recognised by work address or employee number, never by name. A name can only suggest
+somebody (`lib/staff/match.ts`), and one row on the list is only ever one person. Applying a list works
+as an import does: what was on the screen is what happens, all of it or none of it.
+
+The list itself is not kept, and neither is anything about people who are not in the register. The one
+exception is somebody on the list who might be a person who is. Their name, address and employee number
+are kept so that the page can ask "is this them?", and go when the list is applied, replaced or
+discarded. If none of that happens, the daily job deletes them on its first run after a full day, unless
+somebody has said yes. So they are kept for two days at most, but only while that job is running.
+
 ### Accounts are never hard-deleted
 
 Removal is `accountStatus = REMOVED`. History is retained. Person merges tombstone the losing
@@ -509,8 +535,10 @@ src/lib/
   canonical-fields.ts         the field vocabulary imports map onto
   register-query.ts           filter/sort for the register, shared with exports
   list-queries.ts             the same for people and the audit trail
+  section-pages.ts            page numbers for a screen with several lists on it
   edits.ts                    refuses to save a page that is out of date
   removal.ts                  keeps an account in step with a review or leaver answer
+  take-turns.ts               lets other requests in while something long is worked out
   export.ts                   CSV and Excel generation
   auth/policy.ts              pure RBAC decisions (unit-tested)
   auth/guards.ts              server-side enforcement
@@ -518,7 +546,17 @@ src/lib/
   notifications/email.ts      Resend API wrapper
   snapshots.ts                daily history of the headline counts, for trends
   freshness.ts                how stale a vendor's upload is, vs its review cycle
+  staff/
+    columns.ts, status.ts     suggests what a staff list's columns are, and what has to be asked
+    read.ts                   one row: who it is about, and whether they work here
+    match.ts                  who in the register each row is, or might be
+    settle.ts                 what that means for each person, once questions are answered
+    check.ts                  loading, answering, applying and discarding a list
+    choices.ts                the answers kept for next month's list
+    preview.ts                what a list will do, and what it did, in words
+    standing.ts               where somebody stands with the latest list
   import/
+    upload.ts, upload-size.ts the file or paste somebody sent, and how big it may be
     read-file.ts              CSV, Excel and text files, whatever their encoding
     workbook-size.ts          refuses a workbook that would use up the server's memory
     parse.ts                  finds the headings and the rows in them
@@ -558,9 +596,20 @@ Distinct from [What is pending](#what-is-pending): these are properties of what 
 - An import maps one column to Account status. A vendor that keeps "frozen" or "locked" in a second
   column can have an account recorded as Active that nobody can sign in to. The mapping screen points
   out a second column that looks like a status.
-- An import takes up to 5,000 rows. That is a measured limit: committing a file that changed 5,000
-  accounts took the server to about 380 MB of the 512 MB the hosting plan has, and 20,000 stopped it.
-  Moving to a bigger plan is the time to raise `MAX_ROWS` in `import/parse.ts`.
+- An import takes up to 5,000 rows, a staff list up to 20,000, and either up to 10 MB. Those are
+  measured limits, for a register of 20,000 accounts on the hosting plan's 512 MB and tenth of a
+  processor. A 10 MB import that changed 5,000 accounts used 430 MB, and a 10 MB staff list 370 MB.
+  No step of either took as long as two minutes. Without the limit, an import of 20,000 rows stopped
+  the server. Moving to a bigger plan is the time to raise `MAX_ROWS` in `import/parse.ts` and
+  `MAX_STAFF_ROWS` in `staff/read.ts`.
+- An Excel file can have about 200,000 filled cells. A bigger one is refused, with a request to save
+  it as CSV, because opening it takes many times the memory (`import/workbook-size.ts`).
+- One long step makes everything else slow while it runs, because there is only the one small
+  server. It still answers Render's health check, within 10 seconds at worst in the same
+  measurements. Without the pauses (`lib/take-turns.ts`) it could go 58 seconds without, and Render
+  restarts a server after 60.
+- Once a staff list has been applied, the app cannot be taken back to a version from before staff
+  lists: that version's audit trail fails on entries it does not know. Until then it can.
 - A date with a two-digit year is read with the year last, so 26-12-24 is 26 December 2024. A vendor
   that writes the year first has to give all four digits.
 - Old `.xls` workbooks are refused rather than read. Save them as `.xlsx` or CSV first.

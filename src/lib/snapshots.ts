@@ -1,6 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/db";
-import { FLAGS } from "@/lib/flags";
+import { FLAGS, peopleWhoLeft, refreshAllFlags } from "@/lib/flags";
 
 /**
  * Daily history of the register's headline counts.
@@ -64,7 +64,7 @@ export async function currentCounts(): Promise<SnapshotCounts> {
     prisma.accessRecord.count({ where: { flags: { has: FLAGS.expired } } }),
     prisma.accessRecord.count({ where: { flags: { has: FLAGS.leaverWithAccess } } }),
     prisma.person.count({
-      where: { employeeStatus: "LEFT", accessRecords: { some: live } },
+      where: { ...peopleWhoLeft(), accessRecords: { some: live } },
     }),
   ]);
 
@@ -90,6 +90,9 @@ export async function currentCounts(): Promise<SnapshotCounts> {
  * not distort the series.
  */
 export async function captureSnapshot(now: Date = new Date()): Promise<SnapshotCounts> {
+  // Overnight an account goes dormant and a leave date passes without anybody
+  // touching the register, so yesterday's flags would be yesterday's count.
+  await refreshAllFlags();
   const counts = await currentCounts();
   const day = dayKey(now);
 

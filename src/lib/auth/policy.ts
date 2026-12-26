@@ -27,6 +27,11 @@ export function canExport(): boolean {
   return true;
 }
 
+/** A staff list is about everybody in the company, so it is not for vendor owners. */
+export function canViewStaffLists(role: AppRole): boolean {
+  return role !== "VENDOR_OWNER";
+}
+
 /** Read access to one vendor's accounts. */
 export function canViewVendor(actor: Actor, vendorId: string): boolean {
   if (actor.role === "ADMIN" || actor.role === "AUDITOR") return true;

@@ -6,6 +6,7 @@ import { canWrite } from "@/lib/auth/policy";
 import {
   Alert,
   Card,
+  EmploymentBadge,
   FlagList,
   PageHeader,
   StatefulValue,
@@ -16,6 +17,11 @@ import {
 } from "@/components/ui";
 import { HistoryTable } from "@/components/history-table";
 import { SavedNotice } from "@/components/saved-notice";
+import { flagNewLeavers, hasLeft } from "@/lib/flags";
+import { lastStaffList } from "@/lib/staff/check";
+import { NOT_STAFF } from "@/lib/staff/preview";
+import { spellDay } from "@/lib/staff/read";
+import { reasonsGiven, standingOf } from "@/lib/staff/standing";
 import { PersonForm } from "./person-form";
 import { MergePanel } from "./merge-panel";
 
@@ -54,8 +60,9 @@ export default async function PersonPage({
   if (person.mergedIntoId) {
     redirect(`/people/${person.mergedIntoId}${query.problem ? "?problem=changed" : ""}`);
   }
+  await flagNewLeavers();
 
-  const [accounts, history, otherPeople, openCase] = await Promise.all([
+  const [accounts, history, otherPeople, openCase, staffList, reasons] = await Promise.all([
     prisma.accessRecord.findMany({
       where: { personId: id },
       include: { vendor: true, instance: true },
@@ -83,6 +90,8 @@ export default async function PersonPage({
       select: { id: true, fullName: true, primaryEmail: true },
     }),
     prisma.leaverCase.findFirst({ where: { personId: id, status: "OPEN" } }),
+    lastStaffList(),
+    person.missingFromStaffListSince ? reasonsGiven([id]) : new Map<string, string>(),
   ]);
 
   const notMerged = query.merge === "disagree" ? otherPeople.find((other) => other.id === query.with) : null;
@@ -91,6 +100,8 @@ export default async function PersonPage({
   const vendorCount = new Set(live.map((a) => a.vendorId)).size;
   const flagged = live.filter((a) => a.flags.length > 0).length;
   const editable = canWrite(user.role);
+  const left = hasLeft(person);
+  const standing = staffList ? standingOf(person, live.length, staffList.listDate) : null;
 
   return (
     <>
@@ -105,13 +116,7 @@ export default async function PersonPage({
         }
         actions={
           <>
-            {person.employeeStatus === "LEFT" ? (
-              <span className="badge bg-red-100 text-red-800">Left</span>
-            ) : (
-              <span className="badge bg-emerald-100 text-emerald-800">
-                {person.employeeStatus === "ACTIVE" ? "Active" : "Status unknown"}
-              </span>
-            )}
+            <EmploymentBadge person={person} />
             <a className="btn-secondary" href={`/api/export/person?personId=${id}&format=csv`}>
               Export CSV
             </a>
@@ -135,21 +140,38 @@ export default async function PersonPage({
       {notMerged ? (
         <div className="mb-4">
           <Alert tone="error" title="Not merged">
-            One of these two records says that the person has left, and the other says that they still work
-            here. Open{" "}
+            These two records disagree about whether the person has left, or have different HR references, so
+            they may not be the same person. A leave date that has passed counts as having left. If they are the
+            same person, open{" "}
             <Link href={`/people/${notMerged.id}`} className="link">
               {notMerged.fullName}
             </Link>{" "}
-            and give both the same employee status, then merge them.
+            and make both the same, then merge them.
           </Alert>
         </div>
       ) : null}
 
-      {person.employeeStatus === "LEFT" && live.length > 0 ? (
+      {left && live.length > 0 ? (
         <div className="mb-4">
           <Alert tone="error" title="Leaver with access">
-            This person has left the business but still holds {live.length} live account
+            {person.employeeStatus === "LEFT"
+              ? "This person has left the business"
+              : `This person's leave date, ${spellDay(person.leaveDate!)}, has passed`}{" "}
+            but they still hold {live.length} live account
             {live.length === 1 ? "" : "s"}. Work the leaver process to close them off with evidence.
+          </Alert>
+        </div>
+      ) : null}
+
+      {standing === "missing" && live.length > 0 ? (
+        <div className="mb-4">
+          <Alert tone="warn" title="Not on the staff list">
+            No staff list from {spellDay(person.missingFromStaffListSince!)} onwards has them as working here.{" "}
+            {reasons.has(id) ? `The reason given was “${reasons.get(id)}”. ` : ""}
+            If they have left, start the leaver process.{" "}
+            {person.personType === "EMPLOYEE"
+              ? "If they are not on the staff, change their person type."
+              : `They were on an earlier list, so the next one will ask about them again. If they are not on the staff, answer “${NOT_STAFF[person.personType]}” there and no list after that will.`}
           </Alert>
         </div>
       ) : null}
@@ -255,6 +277,12 @@ export default async function PersonPage({
               <div className="flex justify-between">
                 <span className="text-slate-500">Leave date</span>
                 <span>{formatDate(person.leaveDate) || "—"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Last on a staff list</span>
+                <span>
+                  {formatDate(person.lastSeenOnStaffList) || (standing === "unchecked" ? "Not checked yet" : "—")}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Created</span>

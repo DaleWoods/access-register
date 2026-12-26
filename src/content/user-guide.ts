@@ -11,7 +11,7 @@
  * and GUIDE_UPDATED are updated with it.
  */
 
-export const GUIDE_UPDATED = "2026-12-25";
+export const GUIDE_UPDATED = "2026-12-26";
 
 export type GuideCallout = {
   tone: "info" | "warn" | "tip";
@@ -46,6 +46,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     paragraphs: [
       "The register is a single, auditable list of every account your people hold in third-party systems — payment portals, courier sites, dev tooling, analytics, brand partner sites. It answers one question at any moment: who has access to what, at what level, since when, when they last used it, and whether they should still have it.",
       "The data is owned by people, not by machines. It arrives through per-vendor CSV or Excel exports and manual entry, not live sync. The app's job is to make that manual process fast, consistent, and evidenced — so that when an auditor asks how you know a leaver's access was removed, there is a dated, attributed answer.",
+      "Whose accounts they are matters as much as what they are. A staff list, loaded once a month, shows which of those people no longer work for you.",
     ],
     callouts: [
       {
@@ -66,7 +67,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     points: [
       {
         term: "Admin",
-        body: "Everything: manage vendors and instances, run imports, edit any record, manage app users, open review cycles, and change the rule-engine thresholds.",
+        body: "Everything: manage vendors and instances, run imports, check the register against a staff list, edit any record, manage app users, open review cycles, and change the rule-engine thresholds.",
       },
       {
         term: "Vendor owner",
@@ -98,8 +99,8 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     paragraphs: [
       "The dashboard is the standing view of where the estate is uncomfortable. Every tile is a saved filter over the register rather than a separate calculation, so clicking one shows exactly the accounts behind the number — and you can export precisely that.",
       "Needs attention is the worklist: leavers with access, overdue reviews, expiring accounts, dormant accounts and anything not yet matched to a person, most urgent first. Leavers with access is the headline figure — how many people have left and still hold live access — because it is the number an auditor will ask about first. Where those people hold more than one account between them, the tile also names the account total, because the accounts are the work.",
-      "Red alerts above the tiles name the two things that should never be true: somebody has left and still has access, or an account marked Removed here is still in its vendor's latest export.",
-      "Assurance is the half you would show someone else: how much of the estate has ever been reviewed, how current each vendor's data is, and which way the numbers are moving. Data freshness judges each vendor against its own review frequency, so a vendor reviewed quarterly is called overdue sooner than one reviewed annually.",
+      "Red alerts above the tiles name the two things that should never be true: somebody has left and still has access, or an account marked Removed here is still in its vendor's latest export. An amber one names people who have access but are not on the latest staff list. Another appears when the register has not been checked against a staff list for 35 days.",
+      "Assurance is the half you would show someone else: how much of the estate has ever been reviewed, how current each vendor's data is, when the register was last checked against a staff list, how many people that has not covered yet, and which way the numbers are moving. Data freshness judges each vendor against its own review frequency, so a vendor reviewed quarterly is called overdue sooner than one reviewed annually.",
       "Open issues over time charts dormant, unmatched and overdue-review accounts across the last ninety days.",
     ],
     points: [
@@ -213,7 +214,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     covers: ["/people"],
     paragraphs: [
       "A person is a real human; an account belongs to one. Opening a person shows every account they hold across every vendor, live and removed, with status, role, last login and flags. This is the most important screen in the app and the one the leaver process runs from.",
-      "Matching is never perfect. A duplicate can be merged into the person it belongs with, and is kept as a tombstone rather than deleted, so its history still resolves. Its accounts, addresses and leaver cases move across, and so do an employee status, leave date or HR reference that the other record did not have. If one says the person has left and the other says they still work here, nothing is merged until you have corrected one of them. If an account is not theirs, open the account and press Unlink: it becomes unmatched, and an import will not link it back to them without being asked.",
+      "Matching is never perfect. A duplicate can be merged into the person it belongs with, and is kept as a tombstone rather than deleted, so its history still resolves. Its accounts, addresses and leaver cases move across, and so do an employee status, leave date or HR reference that the other record did not have. If the two disagree about whether the person has left, going by status or by a leave date that has passed, or have different HR references, nothing is merged until you have made them the same. If an account is not theirs, open the account and press Unlink: it becomes unmatched, and an import will not link it back to them without being asked.",
     ],
     points: [
       {
@@ -222,7 +223,11 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       },
       {
         term: "Employee status",
-        body: "Active, Left or Unknown. Setting someone to Left immediately flags every live account they hold, and they appear on the dashboard and the Leavers screen straight away — there is no need to recalculate flags by hand.",
+        body: "Active, Left or Unknown. Setting someone to Left immediately flags every live account they hold, and they appear on the dashboard and the Leavers screen straight away — there is no need to recalculate flags by hand. Somebody whose leave date has passed counts as Left too, whatever their status says. So changing somebody from Left back to Active also clears a leave date of today or earlier, unless you change the date yourself.",
+      },
+      {
+        term: "Staff list",
+        body: "Filters people by what the latest staff list said about them. Not on the latest list means that it should have had them, and did not. Not checked yet means that they were added since, or that the list was not clear about them and nobody has said. The export gives the dates for each person.",
       },
     ],
   },
@@ -240,7 +245,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     steps: [
       {
         title: "1. Choose the vendor and the data",
-        body: "Pick the vendor, and the instance if that vendor has several portals. Coming from a vendor's Upload data button, both are already filled in. Upload the export as CSV or Excel (.xlsx), or paste straight from a spreadsheet. Title lines above the headings are skipped. An older .xls file or a PDF is refused: save it as .xlsx or CSV first. A file can hold up to 5,000 rows. Do not split a longer one, because the accounts in one part would look missing from the other: ask the vendor for an export without closed accounts instead. Choosing the instance matters, because one portal's export must not mark another portal's accounts as gone.",
+        body: "Pick the vendor, and the instance if that vendor has several portals. Coming from a vendor's Upload data button, both are already filled in. Upload the export as CSV or Excel (.xlsx), or paste straight from a spreadsheet. Title lines above the headings are skipped. A file with no headings is refused if there is an email address where they should be, because that account would be lost: add a row above it that says what each column is. An older .xls file or a PDF is refused too: save it as .xlsx or CSV first. A file can hold up to 5,000 rows and 10 MB. Do not split a longer one, because the accounts in one part would look missing from the other: ask the vendor for an export without closed accounts instead, or leave out columns you do not need. An Excel file with a lot of columns can be too big to open even so, and then the page asks you to save it as CSV. Choosing the instance matters, because one portal's export must not mark another portal's accounts as gone.",
       },
       {
         title: "2. Confirm the column mapping",
@@ -268,6 +273,11 @@ export const GUIDE_SECTIONS: GuideSection[] = [
         tone: "warn",
         title: "Missing accounts are never removed automatically",
         body: "An account missing from an export usually means it was removed at source — but it can also mean a partial export. Each one needs an explicit tick before it is marked Removed.",
+      },
+      {
+        tone: "info",
+        title: "Big files take a while",
+        body: "On the current hosting plan, a file of 1,000 rows takes ten seconds or so at each step, and one of 5,000 can take a minute or two. Leave the page open until it finishes. The same goes for a staff list. Other pages still work meanwhile, but slowly.",
       },
       {
         tone: "tip",
@@ -324,20 +334,99 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     ],
   },
   {
+    id: "staff-list",
+    title: "Staff list check",
+    summary: "Compare the register with a list of current staff, to find leavers nobody has mentioned.",
+    covers: [],
+    roles: ["Admin"],
+    paragraphs: [
+      "Nothing tells the register by itself that somebody has left. Either a person marks them as Left, or a staff list shows it. So once a month, export a list of staff from your HR system or Microsoft 365 and load it here. The register shows who has left and who is missing, and changes nothing until you apply the list.",
+      "Press Staff list check on the People or Leavers screen. Any list will do, as long as it gives a work email address or an employee number for each person, and either says who has left or holds only people who work for you now. Auditors can open every list and see what it said and did. Vendor owners cannot, but the flags it sets show on their vendors' accounts.",
+      "The register reads only the work email address, employee number, name, employment status and leave date. It ignores every other column, and it does not keep the list, only what the list said about people who were already in the register.",
+    ],
+    steps: [
+      {
+        title: "1. Choose the list",
+        body: "Say which day the list is for, which is usually the day it was exported. Then upload it as CSV or Excel, or paste it in. It can hold up to 20,000 rows and 10 MB. Do not split a longer one, because everybody in one part would look missing from the other. Leave out people who left years ago instead, or columns you do not need. As with an import, a very big Excel file may have to be saved as CSV first.",
+      },
+      {
+        title: "2. Say what the columns are",
+        body: "Headings the register recognises are filled in for you, so check them. It then asks about anything it cannot be sure of: what a status such as “Inactive” or “Resigned” means, and whether dates are written day first. Somebody on leave, suspended or working their notice still works here. If no column says who has left, confirm that the file lists only people who work here now. Your answers are kept for next month, except that last one, which is asked about every file.",
+      },
+      {
+        title: "3. Answer for the people it asks about",
+        body: "They come in groups, explained below. Tick one or more people and press the answer that fits. You can change or clear an answer until the list is applied, and loading the list again keeps your answers wherever it says the same. If somebody changes a person's status, leave date or type after you answered for them, the page says so and that answer has to be given again.",
+      },
+      {
+        title: "4. Apply it",
+        body: "The lines above the button say exactly what will happen, including any leave dates it will add, change or take away. It either all happens or none of it does, and every change is written to the audit trail. If anything has changed since you opened the page, nothing is applied and you are shown how things stand now. Afterwards, go to Leavers to close the accounts of anybody who has left. Discard throws the list away and changes nothing.",
+      },
+    ],
+    points: [
+      {
+        term: "Left, according to the list",
+        body: "Applying the list marks them as Left, so any account they still have is flagged. If the list is wrong about somebody, press “They still work here” and say why, or “Contractor” if that is what they are. Next month's list keeps that answer if it still says the same, unless their status, leave date or type has been changed since.",
+      },
+      {
+        term: "Not on the list",
+        body: "Lists leave people out for all sorts of reasons, so being missing never marks anybody as Left. Their accounts are flagged as Not on staff list, for somebody to find out. Press “Left” if you know that they have gone. Press “Contractor”, “Partner” or “Shared or service account” if they are not staff, and later lists are not expected to have them. Press “They still work here” if they do, and say why. They stay flagged, with that reason shown, until a list has them. If the list has a name like theirs with a different address, it asks “Is this them?”. Those people come first, because pressing “Same person” or “Somebody else” settles it.",
+      },
+      {
+        term: "On the list, but not clear",
+        body: "The list has their address or employee number, but something does not fit. The number may be against a different name, for example, or the list may say that they work here and give a leave date that has passed. One row may say that they have left while another, which could be them as well, does not. Or somebody once said that the list was wrong about them, and their record has been changed since. Nothing happens to anybody you do not answer for.",
+      },
+      {
+        term: "Marked as Left, but on the list as working here",
+        body: "They stay as Left unless you press “Works here again”. If they have a leaver case open, finish that first.",
+      },
+      {
+        term: "Accounts nobody was linked to, whose address the list says has left",
+        body: "The register could not tell whose these were, so applying the list does nothing about them. Open each one and link it to its person, or mark it as Removed once the vendor has closed it. Then load the list again, so that it finds whoever you linked.",
+      },
+    ],
+    callouts: [
+      {
+        tone: "warn",
+        title: "If it says this may not be the list it should be",
+        body: "The list has far fewer rows than the last one, or an unusual share of people have left, gone missing or come back. That usually means the wrong file, or only part of it. If the list is right all the same, tick the box to say that you have checked.",
+      },
+      {
+        tone: "info",
+        title: "How somebody is recognised",
+        body: "By their work email address or employee number. A name only ever suggests somebody, and you decide. When the list gives an employee number or another address for somebody who is not already marked as Left, the register adds that to their record, so later lists and imports find them. An address or number that the list has against two different people is no proof of either, so nobody is recognised by it.",
+      },
+      {
+        tone: "tip",
+        title: "Who is expected on it",
+        body: "Everybody recorded as an employee, and anybody who has been on a list before, if they have a live account. Give contractors, partners and shared accounts the right person type, and lists are not expected to have them. A contractor who has been on a list is asked about if a later one leaves them out. Press “Contractor”, and that settles it.",
+      },
+      {
+        tone: "info",
+        title: "Leave dates",
+        body: "Somebody whose leave date is still to come works here until then, whatever their status says. From the day after, they count as having left, without another list and without anybody marking them.",
+      },
+      {
+        tone: "info",
+        title: "What it keeps about anybody else",
+        body: "To ask “Is this them?”, it keeps the name, address and employee number of the person on the list who might be them. That is deleted when the list is applied, replaced or discarded. If none of those happens, the daily job deletes it the first time it runs after a full day, so within two days.",
+      },
+    ],
+  },
+  {
     id: "leavers",
     title: "Leavers",
     summary: "Work every account a leaver holds as an evidenced checklist.",
     covers: ["/leavers"],
     roles: ["Admin", "Vendor owner"],
     paragraphs: [
-      "Opening a leaver case marks the person as having left and snapshots every account they hold — across every vendor — into a checklist. Removed accounts are included so the report is a complete picture.",
+      "Opening a leaver case marks the person as having left, records the leave date you give, and snapshots every account they hold — across every vendor — into a checklist. Removed accounts are included so the report is a complete picture.",
       "Work down the list. Each row takes an action and an evidence note, and optionally a file: a confirmation screenshot, an email, a ticket PDF. Choosing Removed also sets the account to Removed in the register and writes it to history. Changing that answer afterwards puts the account back as it was, unless somebody has changed its status in the meantime, or a review or another leaver case still says it is gone.",
       "When every row is actioned you can close the case. If an account has been linked to them since the case was opened, by an import or by hand, it is added to the list then, and the case stays open until that one is answered too. The result is a single report — every account, the action taken, the evidence, who did it and when — exportable as CSV or Excel. That report is the audit proof the process ran.",
     ],
     callouts: [
       {
         tone: "tip",
-        body: "The Leavers screen also lists people marked as having left who still hold live access and have no open case. That list should normally be empty.",
+        body: "The Leavers screen starts with everybody who has left, or whose leave date has passed, but still has a live account and no open case. Somebody whose case is closed comes back onto it if an account was kept, or has been linked to them since. That list should normally be empty. It only knows about people somebody has marked as Left or a staff list has caught, so load a list every month: see Staff list check.",
       },
       {
         tone: "warn",
@@ -359,7 +448,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     points: [
       {
         term: "Challenge prompts",
-        body: "Each account carries the awkward questions worth asking: dormant, dormancy unverifiable, no justification recorded, permission level above the named role, never reviewed before, or the holder has left. The point of a review is not to click keep two hundred times.",
+        body: "Each account carries the awkward questions worth asking: dormant, dormancy unverifiable, no justification recorded, permission level above the named role, never reviewed before, the holder has left, or the latest staff list does not have them as working here. They are about how the account stands now, until an outcome is recorded. What was asked is then kept with it. The point of a review is not to click keep two hundred times.",
       },
       {
         term: "Remove",
@@ -374,7 +463,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     covers: ["/audit"],
     roles: ["Admin", "Vendor owner", "Auditor"],
     paragraphs: [
-      "Every create, edit, removal, import commit, review outcome and leaver action writes a row here: what changed, from what to what, who did it, when, and through which process. Filter by entity, by process, or by searching the values themselves. Each record and each person also shows its own history in place.",
+      "Every create, edit, removal, import commit, staff list, review outcome and leaver action writes a row here: what changed, from what to what, who did it, when, and through which process. Filter by entity, by process, or by searching the values themselves. Each record and each person also shows its own history in place.",
       "The trail cannot be edited or deleted by anyone, including an administrator. That is enforced by the database itself, not by application code, so the guarantee holds even against direct database access.",
     ],
     callouts: [
@@ -404,7 +493,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     paragraphs: [
       "Add app users, set their role, disable them, or reset a password. The system will not let you remove the last active admin.",
       "The Sign-in column shows failed attempts and, once an account has locked itself out after five wrong passwords, a Locked badge with the time remaining. Unlock clears the lockout without changing the password — use it for a genuine user who mistyped it too many times. Resetting the password clears any lockout at the same time.",
-      "The daily job does two things: it records a snapshot of the register's headline counts, which is what the dashboard's trend chart is built from, and it emails each vendor owner about newly dormant accounts, leavers who still have access, accounts expiring soon, and reviews due soon or overdue — one email per condition, the day it starts being true, never a repeat while it stays true. A scheduled job triggers it in production; Run daily job now on this page does the identical thing on demand. Snapshots are recorded whether or not email is configured, because trend history cannot be caught up later.",
+      "The daily job recalculates every flag, so an account that goes dormant or a leave date that passes is noticed without anybody touching the register. It then records a snapshot of the headline counts, which is what the dashboard's trend chart is built from, and emails each vendor owner about newly dormant accounts, leavers who still have access, accounts expiring soon, and reviews due soon or overdue — one email per condition, the day it starts being true, never a repeat while it stays true. A scheduled job triggers it in production; Run daily job now on this page does the identical thing on demand. Snapshots are recorded whether or not email is configured, because trend history cannot be caught up later. It also deletes any names left over from a staff list that was never applied.",
     ],
     points: [
       {
@@ -447,10 +536,6 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       {
         term: "Microsoft Entra single sign-on",
         body: "Local email and password for now. The session layer is already provider-agnostic, so adding it does not disturb anything else.",
-      },
-      {
-        term: "HR reconciliation",
-        body: "The HR reference field and employee statuses exist, and the leavers-with-access report already works from them. What is missing is bulk-importing an HR active-employee list to set those statuses automatically.",
       },
       {
         term: "Vendor API pulls",

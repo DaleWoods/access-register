@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { currentUser, toActor } from "@/lib/auth/guards";
 import { vendorScope } from "@/lib/auth/policy";
+import { employmentOf, flagNewLeavers } from "@/lib/flags";
 import { buildRegisterQuery, paramsFrom } from "@/lib/register-query";
 import {
   exportFilename,
@@ -39,6 +40,7 @@ async function loadRows(
           fullName: true,
           primaryEmail: true,
           employeeStatus: true,
+          leaveDate: true,
           personType: true,
           department: true,
           lineManager: true,
@@ -55,7 +57,7 @@ const COLUMNS: ExportColumn<Row>[] = [
   { header: "Person", value: (r) => r.person?.fullName ?? "" },
   { header: "Person email", value: (r) => r.person?.primaryEmail ?? "" },
   { header: "Person type", value: (r) => r.person?.personType ?? "" },
-  { header: "Employee status", value: (r) => r.person?.employeeStatus ?? "" },
+  { header: "Employee status", value: (r) => (r.person ? employmentOf(r.person) : "") },
   { header: "Department", value: (r) => r.person?.department ?? "" },
   { header: "Line manager", value: (r) => r.person?.lineManager ?? "" },
   { header: "Matched to person", value: (r) => (r.personId ? "Yes" : "No") },
@@ -83,6 +85,7 @@ export async function GET(request: NextRequest) {
 
   const params = paramsFrom(request.url);
   const format = params.format === "xlsx" ? "xlsx" : "csv";
+  await flagNewLeavers();
   const rows = await loadRows(params, vendorScope(toActor(user)));
   const filename = exportFilename("access-register", format);
 

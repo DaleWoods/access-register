@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { Person } from "@prisma/client";
-import { Card } from "@/components/ui";
+import { Card, EmploymentBadge } from "@/components/ui";
 import { linkRecordToPerson } from "@/app/actions/records";
 
 /**
@@ -30,11 +30,7 @@ export function MatchPersonPanel({
           <div className="text-xs text-slate-500">{person.primaryEmail ?? "no email recorded"}</div>
           <div className="text-xs">
             <span className="text-slate-500">Status: </span>
-            {person.employeeStatus === "LEFT" ? (
-              <span className="badge bg-red-100 text-red-800">Left</span>
-            ) : (
-              person.employeeStatus
-            )}
+            <EmploymentBadge person={person} />
           </div>
 
           {editable ? (

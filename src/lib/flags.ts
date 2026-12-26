@@ -1,5 +1,5 @@
-import type { AccountStatus, EmployeeStatus, FieldState } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import type { AccountStatus, EmployeeStatus, FieldState, Prisma } from "@prisma/client";
+import { gotInTheWay, inParts, LONG_WRITE, prisma } from "@/lib/db";
 import { getSettings, type AppSettings } from "@/lib/settings";
 
 /**
@@ -18,6 +18,7 @@ export const FLAGS = {
   lastLoginMissing: "last_login_missing",
   unmatched: "unmatched",
   leaverWithAccess: "leaver_with_access",
+  notOnStaffList: "not_on_staff_list",
   expiringSoon: "expiring_soon",
   expired: "expired",
   noJustification: "no_justification",
@@ -34,6 +35,7 @@ export const FLAG_LABELS: Record<FlagKey, string> = {
   last_login_missing: "Last login not captured",
   unmatched: "Unmatched to person",
   leaver_with_access: "Leaver with access",
+  not_on_staff_list: "Not on staff list",
   expiring_soon: "Expiring soon",
   expired: "Expired",
   no_justification: "No justification",
@@ -47,7 +49,10 @@ export const FLAG_DESCRIPTIONS: Record<FlagKey, string> = {
   unverifiable: "This vendor does not expose last login, so dormancy cannot be assessed.",
   last_login_missing: "The vendor exposes last login but no value has been captured yet.",
   unmatched: "Not yet linked to a person in the register.",
-  leaver_with_access: "The linked person has left but the account is not removed.",
+  leaver_with_access:
+    "The linked person has left, or their leave date has passed, but the account is not removed.",
+  not_on_staff_list:
+    "The latest staff list does not have the linked person as working here, but nobody has marked them as Left.",
   expiring_soon: "Account or password expiry falls inside the configured window.",
   expired: "Account or password expiry has already passed.",
   no_justification: "No recorded reason for this access.",
@@ -57,10 +62,58 @@ export const FLAG_DESCRIPTIONS: Record<FlagKey, string> = {
     "Marked Removed here, but the vendor's latest export still lists it as an account that exists.",
 };
 
+/**
+ * Whether somebody has gone. A leave date that has passed counts even if nobody
+ * has got round to marking them as left, so a departure recorded ahead of time
+ * raises the flag on the day. The leave date itself is still a working day.
+ */
+export function hasLeft(
+  person: { employeeStatus: EmployeeStatus; leaveDate: Date | null },
+  now: Date = new Date(),
+): boolean {
+  return (
+    person.employeeStatus === "LEFT" ||
+    (person.leaveDate !== null && person.leaveDate < startOfDay(now))
+  );
+}
+
+/** The same rule as a query, so a count can never disagree with a flag. */
+export function peopleWhoLeft(now: Date = new Date()): Prisma.PersonWhereInput {
+  return { OR: [{ employeeStatus: "LEFT" }, { leaveDate: { lt: startOfDay(now) } }] };
+}
+
+/** Their recorded status, unless their leave date has overtaken it. */
+export function employmentOf(
+  person: { employeeStatus: EmployeeStatus; leaveDate: Date | null },
+  now: Date = new Date(),
+): EmployeeStatus {
+  return hasLeft(person, now) ? "LEFT" : person.employeeStatus;
+}
+
+/** Everybody with that status, by the same rule. */
+export function peopleWithStatus(status: EmployeeStatus, now: Date = new Date()): Prisma.PersonWhereInput {
+  if (status === "LEFT") return peopleWhoLeft(now);
+  // Written out, because "not before today" would leave out anybody with no leave date.
+  return { employeeStatus: status, OR: [{ leaveDate: null }, { leaveDate: { gte: startOfDay(now) } }] };
+}
+
+/** Everybody who has not left, by the same rule. */
+export function peopleStillHere(now: Date = new Date()): Prisma.PersonWhereInput {
+  return { OR: [peopleWithStatus("ACTIVE", now), peopleWithStatus("UNKNOWN", now)] };
+}
+
+export function startOfDay(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+}
+
 export type FlagInput = {
   accountStatus: AccountStatus;
   personId: string | null;
-  personEmployeeStatus: EmployeeStatus | null;
+  person: {
+    employeeStatus: EmployeeStatus;
+    leaveDate: Date | null;
+    missingFromStaffListSince: Date | null;
+  } | null;
   lastLogin: Date | null;
   lastLoginState: FieldState;
   accountExpiry: Date | null;
@@ -119,7 +172,8 @@ export function computeFlags(
   }
 
   // --- Leavers -------------------------------------------------------------
-  if (input.personEmployeeStatus === "LEFT") flags.add(FLAGS.leaverWithAccess);
+  if (input.person && hasLeft(input.person, now)) flags.add(FLAGS.leaverWithAccess);
+  else if (input.person?.missingFromStaffListSince) flags.add(FLAGS.notOnStaffList);
 
   // --- Expiry --------------------------------------------------------------
   const horizon = daysAhead(now, settings.expiryWindowDays);
@@ -147,72 +201,120 @@ export function computeFlags(
   return [...flags].sort();
 }
 
-/** Small enough for one query's parameters, large enough to keep queries few. */
-const FLAG_BATCH = 500;
+/** Longer than anything can hold on to an account. */
+const KEEP_TRYING_FOR_MS = LONG_WRITE.timeout + 30_000;
 
 /**
  * Recompute and persist flags for a set of records.
  * Flags are derived state, so this is safe to re-run at any time; it writes
  * only where the computed set actually differs.
+ *
+ * Whoever changes an account or its person calls this afterwards, so two of these can be
+ * at work on one account, and what one of them read may be out of date by the time it
+ * writes. So each looks again at what it wrote, until there is nothing left to change.
  */
-export async function refreshFlagsForRecords(recordIds: string[]): Promise<number> {
-  if (recordIds.length === 0) return 0;
+export async function refreshFlagsForRecords(recordIds: string[], { patient = true } = {}): Promise<number> {
+  const changed = new Set<string>();
+  const giveUpAt = Date.now() + (patient ? KEEP_TRYING_FOR_MS : 0);
+  await inParts(recordIds, async (part) => {
+    for (let ids = part; ids.length; ) {
+      try {
+        ids = await writeFlags(ids);
+        for (const id of ids) changed.add(id);
+      } catch (error) {
+        if (!gotInTheWay(error)) throw error;
+        if (!patient) return;
+        if (Date.now() > giveUpAt) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+  });
+  return changed.size;
+}
+
+/** Bring them up to date as they are now, and say which of them needed it. */
+async function writeFlags(recordIds: string[]): Promise<string[]> {
   const settings = await getSettings();
   const now = new Date();
-  let updated = 0;
+  const records = await prisma.accessRecord.findMany({
+    where: { id: { in: recordIds } },
+    select: {
+      id: true,
+      flags: true,
+      accountStatus: true,
+      personId: true,
+      lastLogin: true,
+      lastLoginState: true,
+      accountExpiry: true,
+      accountExpiryState: true,
+      passwordExpiry: true,
+      passwordExpiryState: true,
+      justification: true,
+      lastConfirmed: true,
+      lastReviewedAt: true,
+      stillListedAt: true,
+      person: { select: { employeeStatus: true, leaveDate: true, missingFromStaffListSince: true } },
+      vendor: { select: { reviewFrequencyMonths: true } },
+    },
+  });
 
-  for (let i = 0; i < recordIds.length; i += FLAG_BATCH) {
-    const records = await prisma.accessRecord.findMany({
-      where: { id: { in: recordIds.slice(i, i + FLAG_BATCH) } },
-      select: {
-        id: true,
-        flags: true,
-        accountStatus: true,
-        personId: true,
-        lastLogin: true,
-        lastLoginState: true,
-        accountExpiry: true,
-        accountExpiryState: true,
-        passwordExpiry: true,
-        passwordExpiryState: true,
-        justification: true,
-        lastConfirmed: true,
-        lastReviewedAt: true,
-        stillListedAt: true,
-        person: { select: { employeeStatus: true } },
-        vendor: { select: { reviewFrequencyMonths: true } },
-      },
-    });
-
-    // Most accounts share one of a handful of flag combinations, so write each
-    // combination once rather than each account.
-    const byFlags = new Map<string, { flags: FlagKey[]; ids: string[] }>();
-    for (const { person, vendor, ...record } of records) {
-      const next = computeFlags(
-        {
-          ...record,
-          personEmployeeStatus: person?.employeeStatus ?? null,
-          reviewFrequencyMonths: vendor.reviewFrequencyMonths,
-        },
-        settings,
-        now,
-      );
-      const key = [...next].sort().join(",");
-      if (key === [...record.flags].sort().join(",")) continue;
-      const group = byFlags.get(key);
-      if (group) group.ids.push(record.id);
-      else byFlags.set(key, { flags: next, ids: [record.id] });
-    }
-
-    for (const { flags, ids } of byFlags.values()) {
-      await prisma.accessRecord.updateMany({
-        where: { id: { in: ids } },
-        data: { flags, flagsSyncedAt: now },
-      });
-      updated += ids.length;
-    }
+  // Most accounts share one of a handful of flag combinations, so write each
+  // combination once rather than each account.
+  const byFlags = new Map<string, { flags: FlagKey[]; ids: string[] }>();
+  for (const { vendor, ...record } of records) {
+    const next = computeFlags(
+      { ...record, reviewFrequencyMonths: vendor.reviewFrequencyMonths },
+      settings,
+      now,
+    );
+    const key = [...next].sort().join(",");
+    if (key === [...record.flags].sort().join(",")) continue;
+    const group = byFlags.get(key);
+    if (group) group.ids.push(record.id);
+    else byFlags.set(key, { flags: next, ids: [record.id] });
   }
-  return updated;
+  const groups = [...byFlags.values()];
+  if (!groups.length) return [];
+
+  await prisma.$transaction([
+    // An import holds on to every account it has written to until it is done. Waiting for one
+    // of those would keep a page from opening, and waiting while holding others would have the
+    // database stop one of the two, after a second. So this always lets go first. Prisma writes
+    // that to the log as an error, which it is not.
+    prisma.$executeRaw`SET LOCAL lock_timeout = '200ms'`,
+    ...groups.map(({ flags, ids }) =>
+      prisma.accessRecord.updateMany({ where: { id: { in: ids } }, data: { flags, flagsSyncedAt: now } }),
+    ),
+  ]);
+  return groups.flatMap(({ ids }) => ids);
+}
+
+/** Some flags are really about the person, so when a person changes so may their accounts. */
+export async function refreshFlagsForPeople(personIds: string[]): Promise<number> {
+  const records = await prisma.accessRecord.findMany({
+    where: { personId: { in: personIds } },
+    select: { id: true },
+  });
+  return refreshFlagsForRecords(records.map((r) => r.id));
+}
+
+/**
+ * Flag the accounts of anybody whose leave date has passed since flags were last worked
+ * out. The daily job does that for everybody, but not until the morning, and not at all if
+ * it is switched off. Until then the register would have somebody as Left and nothing to
+ * do about it, so every screen that goes by these flags calls this first. None of them waits
+ * for it: whoever is writing to the account brings its flags up to date afterwards anyway.
+ */
+export async function flagNewLeavers(): Promise<void> {
+  const accounts = await prisma.accessRecord.findMany({
+    where: {
+      accountStatus: { not: "REMOVED" },
+      person: peopleWhoLeft(),
+      NOT: { flags: { has: FLAGS.leaverWithAccess } },
+    },
+    select: { id: true },
+  });
+  await refreshFlagsForRecords(accounts.map((a) => a.id), { patient: false });
 }
 
 /** Recompute flags across the whole register. */

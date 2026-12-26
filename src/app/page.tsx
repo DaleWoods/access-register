@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { requireUser, toActor } from "@/lib/auth/guards";
-import { aggregateScope, canWrite, vendorScope } from "@/lib/auth/policy";
+import { aggregateScope, canViewStaffLists, canWrite, isAdmin, vendorScope } from "@/lib/auth/policy";
 import { getSettings } from "@/lib/settings";
-import { FLAGS } from "@/lib/flags";
+import { flagNewLeavers, FLAGS, peopleWhoLeft } from "@/lib/flags";
 import { recentSnapshots } from "@/lib/snapshots";
 import { needsRefresh, uploadFreshness } from "@/lib/freshness";
+import { lastStaffList } from "@/lib/staff/check";
+import { spellDay } from "@/lib/staff/read";
+import { listAge, peopleStanding } from "@/lib/staff/standing";
 import { Alert, Card, EmptyState, PageHeader, Stat, formatDate } from "@/components/ui";
 import { LastUpload } from "@/components/freshness";
 import { TrendChart } from "@/components/trend-chart";
@@ -50,7 +53,12 @@ export default async function DashboardPage({
   // A total that takes in vendors they cannot open has no list to show them.
   const totalsOnly = own !== null && scope === null;
   const listOf = (query: string) => (totalsOnly ? undefined : `/register?${query}`);
+  // A staff list is about everybody, so there is nothing on it for somebody who may not see one.
+  const seesStaffLists = canViewStaffLists(user.role);
+  const staffList = seesStaffLists ? await lastStaffList() : null;
+  const age = staffList ? listAge(staffList.listDate) : null;
 
+  await flagNewLeavers();
   const [
     totalActive,
     totalRemoved,
@@ -59,6 +67,9 @@ export default async function DashboardPage({
     unmatched,
     leaversWithAccess,
     leaversWithAccessPeople,
+    notOnStaffList,
+    notOnStaffListPeople,
+    notCheckedPeople,
     neverReviewed,
     reviewOverdue,
     expiringSoon,
@@ -85,10 +96,17 @@ export default async function DashboardPage({
     // The accounts figure sits alongside it, because that is the work.
     prisma.person.count({
       where: {
-        employeeStatus: "LEFT",
+        ...peopleWhoLeft(),
         accessRecords: { some: { ...mine, accountStatus: { not: "REMOVED" } } },
       },
     }),
+    prisma.accessRecord.count({ where: { ...mine, flags: { has: FLAGS.notOnStaffList } } }),
+    prisma.person.count({ where: { accessRecords: { some: { ...mine, flags: { has: FLAGS.notOnStaffList } } } } }),
+    staffList
+      ? prisma.person.count({
+          where: { mergedIntoId: null, AND: peopleStanding("unchecked", staffList.listDate) },
+        })
+      : null,
     prisma.accessRecord.count({ where: { ...estate, flags: { has: FLAGS.neverReviewed } } }),
     prisma.accessRecord.count({ where: { ...mine, flags: { has: FLAGS.reviewOverdue } } }),
     prisma.accessRecord.count({ where: { ...mine, flags: { has: FLAGS.expiringSoon } } }),
@@ -221,6 +239,20 @@ export default async function DashboardPage({
         </div>
       ) : null}
 
+      {notOnStaffList > 0 ? (
+        <div className="mb-3">
+          <Alert tone="warn" title="Not on the staff list">
+            {notOnStaffListPeople} {notOnStaffListPeople === 1 ? "person has" : "people have"} access, across{" "}
+            {notOnStaffList} account{notOnStaffList === 1 ? "" : "s"}, but the latest staff list does not have{" "}
+            {notOnStaffListPeople === 1 ? "them" : "any of them"} as working here.{" "}
+            <Link href={`/register?flag=${FLAGS.notOnStaffList}`} className="link">
+              Find out whether they have left
+            </Link>
+            .
+          </Alert>
+        </div>
+      ) : null}
+
       {removedStillListed > 0 ? (
         <div className="mb-3">
           <Alert tone="error" title="Marked Removed, but still there">
@@ -252,6 +284,21 @@ export default async function DashboardPage({
             {staleVendors === 1 ? "it" : "them"}.{" "}
             <Link href="/vendors" className="link">
               See which
+            </Link>
+            .
+          </Alert>
+        </div>
+      ) : null}
+
+      {seesStaffLists && (!staffList || age?.due) ? (
+        <div className="mb-3">
+          <Alert tone="warn">
+            {staffList
+              ? `The register was last checked against the staff list for ${spellDay(staffList.listDate)}. Anybody who has left since then`
+              : "The register has never been checked against a staff list. Anybody who has left"}{" "}
+            is only flagged if somebody marked them as Left by hand.{" "}
+            <Link href="/people/staff-list" className="link">
+              {isAdmin(user.role) ? "Check it now" : "See the staff list check"}
             </Link>
             .
           </Alert>
@@ -354,7 +401,7 @@ export default async function DashboardPage({
           : null}
       </p>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+      <div className={`grid grid-cols-2 gap-3 ${seesStaffLists ? "md:grid-cols-4" : "md:grid-cols-3 lg:grid-cols-6"}`}>
         <Stat label="Accounts on record" value={liveAccounts} href={listOf(NOT_REMOVED)} />
         <Stat
           label="Reviewed at least once"
@@ -376,6 +423,22 @@ export default async function DashboardPage({
         />
         <Stat label="Active accounts" value={totalActive} href={listOf("accountStatus=ACTIVE")} />
         <Stat label="Removed" value={totalRemoved} href={listOf("accountStatus=REMOVED")} />
+        {seesStaffLists ? (
+          <>
+            <Stat
+              label="Last staff list"
+              value={age?.words ?? "Never"}
+              tone={age && !age.due ? "good" : "warn"}
+              href="/people/staff-list"
+            />
+            <Stat
+              label="People not checked yet"
+              value={notCheckedPeople ?? "—"}
+              tone={notCheckedPeople ? "warn" : notCheckedPeople === 0 ? "good" : "default"}
+              href={staffList ? "/people?staffList=unchecked" : undefined}
+            />
+          </>
+        ) : null}
       </div>
 
       {scope === null ? (

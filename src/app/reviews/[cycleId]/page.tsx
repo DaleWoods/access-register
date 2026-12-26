@@ -4,6 +4,8 @@ import { prisma } from "@/lib/db";
 import { requireUser, toActor } from "@/lib/auth/guards";
 import { canEditVendor, isAdmin, vendorScope } from "@/lib/auth/policy";
 import { ANSWER_FIELDS, fingerprint, shownAnswer } from "@/lib/edits";
+import { flagNewLeavers } from "@/lib/flags";
+import { challengesOn } from "@/lib/review-challenges";
 import { SavedNotice } from "@/components/saved-notice";
 import {
   Alert,
@@ -43,6 +45,7 @@ export default async function ReviewCyclePage({
     include: { openedBy: true },
   });
   if (!cycle) notFound();
+  await flagNewLeavers();
 
   const [items, allItems] = await Promise.all([
     prisma.reviewItem.findMany({
@@ -175,6 +178,7 @@ export default async function ReviewCyclePage({
             const editable =
               cycle.status === "OPEN" && canEditVendor(actor, item.accessRecord.vendorId);
             const seen = fingerprint(shownAnswer(item.outcome, item.notes, item.accessRecord), ANSWER_FIELDS);
+            const challenges = challengesOn(item, cycle);
             return (
               <Card key={item.id}>
                 <div className="card-header">
@@ -237,11 +241,11 @@ export default async function ReviewCyclePage({
                     </div>
                   </div>
 
-                  {item.challenges.length ? (
+                  {challenges.length ? (
                     <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
                       <p className="text-xs font-semibold text-amber-900">Worth challenging</p>
                       <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-amber-900">
-                        {item.challenges.map((challenge) => (
+                        {challenges.map((challenge) => (
                           <li key={challenge}>{challenge}</li>
                         ))}
                       </ul>

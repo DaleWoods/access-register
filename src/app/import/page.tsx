@@ -6,6 +6,7 @@ import { Pager } from "@/components/pager";
 import { Alert, Card, EmptyState, PageHeader, ReadOnlyNotice, formatDateTime } from "@/components/ui";
 import { readChoices } from "@/lib/import/choices";
 import { describeOutcome, type Outcome } from "@/lib/import/outcome";
+import { pageWithin } from "@/lib/section-pages";
 import { ImportWizard } from "./import-wizard";
 
 export const dynamic = "force-dynamic";
@@ -24,10 +25,11 @@ export default async function ImportPage({ searchParams }: Props) {
   const user = await requireUser();
   const scope = vendorScope(toActor(user));
   const mayImport = canWrite(user.role);
-  const page = Math.max(1, Number.parseInt(one(params, "page") ?? "1", 10) || 1);
   const theirs = scope ? { vendorId: { in: scope } } : {};
+  const total = await prisma.importBatch.count({ where: theirs });
+  const page = pageWithin(one(params, "page"), total, PAGE_SIZE);
 
-  const [vendors, staged, batches, total] = await Promise.all([
+  const [vendors, staged, batches] = await Promise.all([
     mayImport
       ? prisma.vendor.findMany({
           where: { isArchived: false, ...(scope ? { id: { in: scope } } : {}) },
@@ -52,7 +54,6 @@ export default async function ImportPage({ searchParams }: Props) {
       take: PAGE_SIZE,
       include: { vendor: true, importedBy: true },
     }),
-    prisma.importBatch.count({ where: theirs }),
   ]);
 
   return (

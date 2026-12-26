@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth/guards";
-import { getSettings } from "@/lib/settings";
+import { getSettings, SETTINGS_FIELDS } from "@/lib/settings";
 import { ROLE_LABELS, isAdmin } from "@/lib/auth/policy";
 import { AccessDenied, Alert, Card, PageHeader, formatDateTime } from "@/components/ui";
 import { SavedNotice } from "@/components/saved-notice";
@@ -14,6 +14,7 @@ import {
   unlockAccount,
 } from "@/app/actions/admin";
 import { accountLockState } from "@/lib/auth/rate-limit";
+import { fingerprint } from "@/lib/edits";
 import { emailConfigured } from "@/lib/notifications/email";
 
 export const dynamic = "force-dynamic";
@@ -35,6 +36,7 @@ export default async function AdminPage({ searchParams }: Props) {
     getSettings(),
     prisma.vendor.count(),
   ]);
+  const seen = fingerprint(settings, SETTINGS_FIELDS);
 
   return (
     <>
@@ -45,7 +47,7 @@ export default async function AdminPage({ searchParams }: Props) {
 
       <SavedNotice searchParams={params}>Settings saved.</SavedNotice>
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2 space-y-4">
           <Card title={`App users (${users.length})`} className="overflow-hidden">
             <div className="overflow-x-auto">
@@ -146,7 +148,8 @@ export default async function AdminPage({ searchParams }: Props) {
           </Card>
 
           <Card title="Rule engine settings">
-            <form action={saveAppSettings} className="card-body grid gap-4 md:grid-cols-2">
+            <form key={seen} action={saveAppSettings} className="card-body grid gap-4 md:grid-cols-2">
+              <input type="hidden" name="seen" value={seen} />
               <div>
                 <label className="label">Dormancy threshold (months)</label>
                 <input

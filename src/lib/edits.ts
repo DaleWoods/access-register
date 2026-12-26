@@ -34,6 +34,9 @@ export const PERSON_FIELDS = [
   "notes",
 ];
 
+/** What the page that starts a leaver case is filled in from, and then writes. */
+export const LEAVER_FIELDS = ["employeeStatus", "leaveDate"];
+
 export const VENDOR_FIELDS = [
   "name",
   "category",

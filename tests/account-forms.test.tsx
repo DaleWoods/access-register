@@ -1,6 +1,8 @@
 import type { AccessRecord, AppRole } from "@prisma/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { saveAppSettings } from "@/app/actions/admin";
+import { startLeaverCase } from "@/app/actions/leavers";
 import { mergePeople, updatePerson } from "@/app/actions/people";
 import {
   confirmRecord,
@@ -10,7 +12,9 @@ import {
   updateRecord,
 } from "@/app/actions/records";
 import { updateVendor } from "@/app/actions/vendors";
+import AdminPage from "@/app/admin/page";
 import { GET as leaverExport } from "@/app/api/export/leaver/route";
+import StartLeaverPage from "@/app/people/[id]/leaver/page";
 import { PersonForm } from "@/app/people/[id]/person-form";
 import { RecordForm } from "@/app/register/[id]/record-form";
 import VendorPage from "@/app/vendors/[id]/page";
@@ -20,7 +24,10 @@ import { commitImport } from "@/lib/import/commit";
 import { parseTable } from "@/lib/import/parse";
 import { stageImport } from "@/lib/import/stage";
 import { openLeaverCase } from "@/lib/leaver";
+import { getSettings } from "@/lib/settings";
 import { STANDARD_MAPPING, TEST_USER, asShown, makeVendor, press, prisma, resetDatabase } from "./helpers";
+
+const inDays = (days: number) => new Date(`${new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10)}T00:00:00Z`);
 
 /**
  * Looking after accounts and people by hand. Only the sign-in cookie is stood
@@ -196,6 +203,37 @@ describe("a page that was opened before something changed", () => {
     expect(await person()).toMatchObject({ employeeStatus: "LEFT", department: "Retail" });
   });
 
+  it("does not put an old leave date back over the one a staff list has given", async () => {
+    const day = (date: string) => new Date(`${date}T00:00:00Z`);
+    const { id } = await prisma.person.create({
+      data: { fullName: "Dale Woods", employeeStatus: "ACTIVE", leaveDate: day("2027-03-31") },
+    });
+    const page = async () => asShown(renderToStaticMarkup(await StartLeaverPage({ params: Promise.resolve({ id }) })));
+    const open = await page();
+    await prisma.person.update({ where: { id }, data: { employeeStatus: "LEFT", leaveDate: day("2026-12-18") } });
+    expect(await press(startLeaverCase, open)).toBe(`/people/${id}${CHANGED}`);
+    expect(await prisma.person.findUniqueOrThrow({ where: { id } })).toMatchObject({ employeeStatus: "LEFT", leaveDate: day("2026-12-18") });
+    expect(await prisma.leaverCase.count()).toBe(0);
+
+    // From a page that is up to date, a day that is typed counts, and pressing twice opens one case.
+    const typed = { ...(await page()), leaveDate: "2026-12-20" };
+    const started = await press(startLeaverCase, typed);
+    expect(started).toMatch(/^\/leavers\/[\w-]+$/);
+    expect(await press(startLeaverCase, typed)).toBe(started);
+    expect(await prisma.person.findUniqueOrThrow({ where: { id } })).toMatchObject({ leaveDate: day("2026-12-20") });
+  });
+
+  it("does not put old settings back", async () => {
+    const page = async () => asShown(renderToStaticMarkup(await AdminPage({ searchParams: Promise.resolve({}) })), "dormantMonths");
+    const open = await page();
+    expect(await press(saveAppSettings, { ...open, dormantMonths: "3" })).toBe("/admin?saved=1");
+    expect(await press(saveAppSettings, { ...open, reviewDueSoonDays: "14" })).toBe(`/admin${CHANGED}`);
+    expect(await getSettings()).toMatchObject({ dormantMonths: 3, reviewDueSoonDays: 7 });
+    const now = { ...(await page()), reviewDueSoonDays: "14" };
+    for (let i = 0; i < 2; i++) expect(await press(saveAppSettings, now)).toBe("/admin?saved=1");
+    expect(await getSettings()).toMatchObject({ dormantMonths: 3, reviewDueSoonDays: 14 });
+  });
+
   it("does not save onto a record that has been merged into somebody else since", async () => {
     const make = (fullName: string) => prisma.person.create({ data: { fullName } });
     const [survivor, duplicate] = [await make("Dale Woods"), await make("D Woods")];
@@ -268,7 +306,7 @@ describe("merging a duplicate", () => {
     const left = await make("Dale Woods", { employeeStatus: "LEFT", leaveDate: new Date("2026-11-30"), hrReference: "W1234" });
     const survivor = await make("Dale A Woods");
     const { id } = await makeAccount((await makeVendor()).id, { personId: left.id });
-    const leaver = await openLeaverCase({ personId: left.id, user: TEST_USER });
+    const leaver = (await openLeaverCase({ personId: left.id, user: TEST_USER }))!;
     expect(await press(mergePeople, { survivorId: survivor.id, mergedId: left.id })).toBe(`/people/${survivor.id}`);
 
     expect(await account(id)).toMatchObject({ personId: survivor.id, flags: expect.arrayContaining(["leaver_with_access"]) });
@@ -279,15 +317,140 @@ describe("merging a duplicate", () => {
     expect(await history(survivor.id)).toContainEqual(expect.objectContaining({ field: "employeeStatus", oldValue: "UNKNOWN", newValue: "LEFT" }));
   });
 
-  it("asks which is right when one has left and the other has not", async () => {
-    const [left, here] = [await make("Dale Woods", { employeeStatus: "LEFT" }), await make("Dale A Woods", { employeeStatus: "ACTIVE" })];
+  const [WENT, GOES] = [inDays(-30), inDays(30)];
+  const [ACTIVE, LEFT] = [{ employeeStatus: "ACTIVE" }, { employeeStatus: "LEFT" }];
+  it.each([
+    ["marked as Left", ACTIVE, LEFT],
+    ["whose leave date has passed", ACTIVE, { ...ACTIVE, leaveDate: WENT }],
+    ["whose leave date has passed, into one with a date to come", { ...ACTIVE, leaveDate: GOES }, { leaveDate: WENT }],
+  ])("asks which is right when one still works here and the other is somebody %s", async (_name, first, second) => {
+    const [here, left] = [await make("Dale A Woods", first), await make("Dale Woods", second)];
     const { id } = await makeAccount((await makeVendor()).id, { personId: left.id });
-    expect(await press(mergePeople, { survivorId: here.id, mergedId: left.id })).toBe(
-      `/people/${here.id}?merge=disagree&with=${left.id}`,
-    );
+    for (const [survivorId, mergedId] of [[here.id, left.id], [left.id, here.id]]) {
+      expect(await press(mergePeople, { survivorId, mergedId })).toBe(`/people/${survivorId}?merge=disagree&with=${mergedId}`);
+    }
     expect((await account(id)).personId).toBe(left.id);
     expect((await prisma.person.findUniqueOrThrow({ where: { id: left.id } })).mergedIntoId).toBeNull();
   });
+
+  it.each([
+    ["one by their status and one by their leave date", LEFT, { ...ACTIVE, leaveDate: WENT }, WENT],
+    ["and the record that is kept only knew that they would", { leaveDate: GOES }, { ...LEFT, leaveDate: WENT }, WENT],
+    ["and the record that is kept knew nothing", {}, { ...ACTIVE, leaveDate: WENT }, WENT],
+    ["on the day the record that is kept says", { ...LEFT, leaveDate: WENT }, { ...LEFT, leaveDate: inDays(-60) }, WENT],
+  ])("keeps somebody who has left as Left: %s", async (_name, first, second, leaveDate) => {
+    const [survivor, merged] = [await make("Dale Woods", first), await make("D Woods", second)];
+    const { id } = await makeAccount((await makeVendor()).id, { personId: merged.id });
+    expect(await press(mergePeople, { survivorId: survivor.id, mergedId: merged.id })).toBe(`/people/${survivor.id}`);
+    expect(await prisma.person.findUniqueOrThrow({ where: { id: survivor.id } })).toMatchObject({ employeeStatus: "LEFT", leaveDate });
+    expect((await account(id)).flags).toContain("leaver_with_access");
+  });
+
+  it("asks which is right when they have different employee numbers", async () => {
+    const survivor = await make("Dale Woods", { hrReference: "00123" });
+    const [same, other] = [await make("Dale A Woods", { hrReference: "123" }), await make("Dale B Woods", { hrReference: "124" })];
+    // Excel drops the zeros at the front.
+    expect(await press(mergePeople, { survivorId: survivor.id, mergedId: same.id })).toBe(`/people/${survivor.id}`);
+    expect(await press(mergePeople, { survivorId: survivor.id, mergedId: other.id })).toBe(
+      `/people/${survivor.id}?merge=disagree&with=${other.id}`,
+    );
+  });
+
+  const [OCTOBER, NOVEMBER, DECEMBER] = ["2026-10-01", "2026-11-01", "2026-12-01"].map((day) => new Date(day));
+  it.each([
+    ["missing under one address, but the same list had the other", { missing: DECEMBER }, { seen: DECEMBER }, null],
+    ["missing since they were last seen under the other", { missing: DECEMBER }, { seen: NOVEMBER }, DECEMBER],
+    ["missing under both", { missing: DECEMBER }, { missing: OCTOBER }, OCTOBER],
+    ["missing, but one record says they have left", { employeeStatus: "LEFT" }, { missing: NOVEMBER, seen: OCTOBER }, null],
+    ["missing, but the one that is kept says they are a contractor", { personType: "CONTRACTOR" }, { missing: NOVEMBER }, null],
+  ])("knows whether they are on the staff list: %s", async (_name, first, second, expected) => {
+    const details = ({ missing, seen, ...rest }: { missing?: Date; seen?: Date; [field: string]: unknown }) => ({
+      ...rest, missingFromStaffListSince: missing, lastSeenOnStaffList: seen,
+    });
+    const [survivor, merged] = [await make("Dale Woods", details(first)), await make("Dale A Woods", details(second))];
+    const { id } = await makeAccount((await makeVendor()).id, { personId: merged.id });
+    await press(mergePeople, { survivorId: survivor.id, mergedId: merged.id });
+    expect((await prisma.person.findUniqueOrThrow({ where: { id: survivor.id } })).missingFromStaffListSince).toEqual(expected);
+    expect((await account(id)).flags.includes("not_on_staff_list")).toBe(expected !== null);
+  });
+});
+
+describe("somebody who has left and come back", () => {
+  const person = (id: string) => prisma.person.findUniqueOrThrow({ where: { id } });
+  const form = async (id: string) => asShown(renderToStaticMarkup(<PersonForm person={await person(id)} editable />));
+  const WENT = inDays(-30);
+
+  it("is not kept as Left by the day they went", async () => {
+    const { id } = await prisma.person.create({ data: { fullName: "Dale Woods", employeeStatus: "LEFT", leaveDate: WENT } });
+    const record = await makeAccount((await makeVendor()).id, { personId: id });
+    await refreshAllFlags();
+    const back = { ...(await form(id)), employeeStatus: "ACTIVE" };
+    // Twice, because somebody who presses Save twice has not done anything wrong.
+    for (let i = 0; i < 2; i++) expect(await press(updatePerson, back)).toBe(`/people/${id}?saved=1`);
+
+    expect(await person(id)).toMatchObject({ employeeStatus: "ACTIVE", leaveDate: null });
+    expect((await account(record.id)).flags).not.toContain("leaver_with_access");
+    expect((await history(id)).map((event) => [event.field, event.oldValue, event.newValue])).toEqual([
+      ["employeeStatus", "LEFT", "ACTIVE"],
+      ["leaveDate", WENT.toISOString(), null],
+    ]);
+  });
+
+  it("keeps a leave date that is still to come, or that was typed just now", async () => {
+    const day = (date: Date) => date.toISOString().slice(0, 10);
+    for (const [held, typed] of [[inDays(30), undefined], [WENT, inDays(-2)], [WENT, inDays(60)], [WENT, inDays(0)]]) {
+      const { id } = await prisma.person.create({ data: { fullName: "Dale Woods", employeeStatus: "LEFT", leaveDate: held } });
+      await press(updatePerson, { ...(await form(id)), employeeStatus: "ACTIVE", ...(typed ? { leaveDate: day(typed) } : {}) });
+      expect(await person(id)).toMatchObject({ employeeStatus: "ACTIVE", leaveDate: typed ?? held });
+    }
+  });
+
+  it("is not Left again tomorrow because a case was opened by mistake today", async () => {
+    const { id } = await prisma.person.create({ data: { fullName: "Dale Woods", employeeStatus: "ACTIVE" } });
+    await openLeaverCase({ personId: id, user: TEST_USER });
+    expect(await person(id)).toMatchObject({ employeeStatus: "LEFT", leaveDate: inDays(0) });
+    const back = { ...(await form(id)), employeeStatus: "ACTIVE" };
+    for (let i = 0; i < 2; i++) expect(await press(updatePerson, back)).toBe(`/people/${id}?saved=1`);
+    expect(await person(id)).toMatchObject({ employeeStatus: "ACTIVE", leaveDate: null });
+
+    // Somebody whose last day is today is still here, and is meant to be Left tomorrow.
+    await prisma.person.update({ where: { id }, data: { leaveDate: inDays(0) } });
+    await press(updatePerson, { ...(await form(id)), department: "Retail" });
+    expect(await person(id)).toMatchObject({ employeeStatus: "ACTIVE", leaveDate: inDays(0), department: "Retail" });
+  });
+
+  it("is still Left if only something else about them was changed", async () => {
+    const people = [{ employeeStatus: "LEFT" as const }, { employeeStatus: "ACTIVE" as const }];
+    for (const status of people) {
+      const { id } = await prisma.person.create({ data: { fullName: "Dale Woods", leaveDate: WENT, ...status } });
+      await press(updatePerson, { ...(await form(id)), department: "Retail" });
+      expect(await person(id)).toMatchObject({ ...status, leaveDate: WENT, department: "Retail" });
+    }
+  });
+});
+
+it("stops flagging somebody as not on the staff list once their record says why", async () => {
+  const SEEN = new Date("2026-10-01");
+  const { id: vendorId } = await makeVendor();
+  for (const [change, missing, seen] of [
+    [{ department: "Retail" }, true, SEEN],
+    [{ employeeStatus: "LEFT" }, false, SEEN],
+    [{ personType: "CONTRACTOR" }, false, null],
+  ] as const) {
+    const { id } = await prisma.person.create({
+      data: { fullName: "Dale Woods", missingFromStaffListSince: new Date("2026-11-01"), lastSeenOnStaffList: SEEN },
+    });
+    const { id: accountId } = await makeAccount(vendorId, { personId: id, matchKey: `u:${id}` });
+    await refreshAllFlags();
+    expect((await account(accountId)).flags).toContain("not_on_staff_list");
+
+    const form = asShown(renderToStaticMarkup(<PersonForm person={await prisma.person.findUniqueOrThrow({ where: { id } })} editable />));
+    expect(await press(updatePerson, { ...form, ...change })).toBe(`/people/${id}?saved=1`);
+    const now = await prisma.person.findUniqueOrThrow({ where: { id } });
+    expect([now.missingFromStaffListSince !== null, now.lastSeenOnStaffList]).toEqual([missing, seen]);
+    expect((await account(accountId)).flags.includes("not_on_staff_list")).toBe(missing);
+    expect((await history(id)).some((event) => event.field === "missingFromStaffListSince")).toBe(!missing);
+  }
 });
 
 describe("whose account it is", () => {
@@ -355,7 +518,7 @@ it("writes a leaver report that Excel cannot be made to run, or to misread", asy
     data: { fullName: '=HYPERLINK("http://x.example","Dale")', department: "Retail,\nUK", lineManager: "+44 Bo" },
   });
   await makeAccount(vendor.id, { personId: person.id, role: "@admin" });
-  const { id } = await openLeaverCase({ personId: person.id, user: TEST_USER });
+  const { id } = (await openLeaverCase({ personId: person.id, user: TEST_USER }))!;
 
   const response = await leaverExport(
     new Request(`http://localhost/api/export/leaver?caseId=${id}`) as Parameters<typeof leaverExport>[0],

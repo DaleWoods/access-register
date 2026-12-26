@@ -25,7 +25,7 @@ export default async function ReviewsPage() {
         subtitle="Periodic access reviews. Each vendor owner works through their own accounts and records keep, downgrade or remove."
       />
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2">
           <Card title={`Cycles (${cycles.length})`} className="overflow-hidden">
             {cycles.length === 0 ? (

@@ -31,10 +31,11 @@ export async function startLeaverCase(formData: FormData): Promise<void> {
     user,
     notes: String(formData.get("notes") ?? "").trim(),
     leaveDate: leaveDateRaw ? new Date(`${leaveDateRaw}T00:00:00.000Z`) : null,
+    seen: formData.get("seen"),
   });
 
   revalidatePath(`/people/${personId}`);
-  redirect(`/leavers/${leaverCase.id}`);
+  redirect(leaverCase ? `/leavers/${leaverCase.id}` : `/people/${personId}?problem=changed`);
 }
 
 export async function saveLeaverAction(formData: FormData): Promise<void> {

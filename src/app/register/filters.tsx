@@ -43,7 +43,7 @@ export function RegisterFilters({
   return (
     <form method="get" action="/register" className="card">
       <div className="card-header">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <input
             type="search"
             name="q"

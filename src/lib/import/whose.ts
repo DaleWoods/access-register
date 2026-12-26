@@ -1,5 +1,6 @@
 import { inParts, prisma } from "@/lib/db";
 import { couldBeOnePerson, nameFromEmail, type PersonCandidate, type PersonMatcher } from "@/lib/matching";
+import { takeTurns } from "@/lib/take-turns";
 
 /**
  * Whose account is it?
@@ -56,11 +57,12 @@ export async function findOwners(
   threshold: number,
 ): Promise<Owner[]> {
   const fullNames = new Map(people.map((person) => [person.id, person.fullName]));
-  const byName = claims.map((claim) =>
-    claim.personId || matcher.byEmail(claim.email)
-      ? null
-      : matcher.byName(claim.name || nameFromEmail(claim.email), threshold),
-  );
+  const turn = takeTurns();
+  const byName: (ReturnType<PersonMatcher["byName"]> | null)[] = [];
+  for (const { personId, name, email } of claims) {
+    await turn();
+    byName.push(personId || matcher.byEmail(email) ? null : matcher.byName(name || nameFromEmail(email), threshold));
+  }
 
   // An account with no address is on its own.
   const blank = (): Address => ({ accounts: 0, names: [], strangers: false, people: new Map(), tied: null });

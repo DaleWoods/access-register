@@ -9,6 +9,7 @@ import {
   type OrderVerdict,
 } from "@/lib/import/dates";
 import { statusKey, suggestStatus, type StatusMap } from "@/lib/import/status";
+import { takeTurns } from "@/lib/take-turns";
 
 /**
  * What a file's columns contain, what each one probably is, and which of them
@@ -68,12 +69,26 @@ export function profileColumns(
   });
 }
 
+/** The same, for the server, which has to answer other requests during a big file. */
+export async function profileInTurns(
+  { headers, rows }: Parameters<typeof profileColumns>[0],
+  now: Date,
+): Promise<ColumnProfile[]> {
+  const turn = takeTurns();
+  const profiles: ColumnProfile[] = [];
+  for (const header of headers) {
+    await turn();
+    profiles.push(...profileColumns({ headers: [header], rows }, now));
+  }
+  return profiles;
+}
+
 // ---------------------------------------------------------------------------
 // Suggesting a mapping
 // ---------------------------------------------------------------------------
 
 /** "accountEnabled", "User-ID" and "Email Address [Required]" as plain words. */
-function headerWords(header: string): string {
+export function headerWords(header: string): string {
   return header
     .replace(/\[[^[\]]*\]/g, " ")
     .replace(/(\p{Ll}|\d)(\p{Lu})/gu, "$1 $2")
@@ -177,13 +192,15 @@ export function startingMapping(
   headers: string[],
   suggestions: Record<string, string>,
   saved: Record<string, string> = {},
+  /** Whether more than one column can feed a field. */
+  takesSeveral = (key: string) => CANONICAL_BY_KEY.get(key)?.several ?? false,
 ): Record<string, string> {
   const isSaved = (header: string) => Object.hasOwn(saved, header);
   const mapping = Object.fromEntries(headers.map((h) => [h, isSaved(h) ? saved[h] : ""]));
   const covered = new Set(Object.values(mapping));
   for (const header of headers.filter((h) => !isSaved(h))) {
     const key = suggestions[header] ?? "";
-    const taken = Object.values(mapping).includes(key) && !CANONICAL_BY_KEY.get(key)?.several;
+    const taken = Object.values(mapping).includes(key) && !takesSeveral(key);
     if (key === "lastLogin" || (!covered.has(key) && !taken)) mapping[header] = key;
   }
   return mapping;

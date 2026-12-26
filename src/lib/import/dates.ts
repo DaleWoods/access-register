@@ -27,7 +27,7 @@ export type DateReading =
   | { kind: "blank" }
   /** The vendor says there is no such date: "Never logged in", "No expiry". */
   | { kind: "never" }
-  /** 31/12/9999 and the like: "no end", which only makes sense for an expiry. */
+  /** 31/12/9999, 31/12/2999 and the like: "no end", which only makes sense for an expiry. */
   | { kind: "no-end" }
   /** The vendor says it does not know: "N/A", "Unknown". */
   | { kind: "unknown" }
@@ -126,7 +126,7 @@ const NO_DATE = new Set([
 function build(year: number, month: number, day: number, clock: Clock | null): DateReading {
   if (!clock) return { kind: "unreadable" };
   if (NO_DATE.has(`${year}-${month}-${day}`)) return { kind: "never" };
-  if (year >= 4000) return { kind: "no-end" };
+  if (year >= 2900) return { kind: "no-end" };
 
   const date = new Date(0);
   // setUTCFullYear rather than Date.UTC, which reads years 0-99 as 1900-1999.

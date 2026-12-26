@@ -2,10 +2,12 @@ import type { AccessRecord } from "@prisma/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { finishLeaverCase, saveLeaverAction, startLeaverCase } from "@/app/actions/leavers";
-import { mergePeople } from "@/app/actions/people";
+import { mergePeople, updatePerson } from "@/app/actions/people";
 import { linkRecordToPerson, markRecordRemoved, updateRecord } from "@/app/actions/records";
 import { closeReviewCycle, openReviewCycle, recordReviewOutcome } from "@/app/actions/reviews";
 import LeaverCasePage from "@/app/leavers/[caseId]/page";
+import StartLeaverPage from "@/app/people/[id]/leaver/page";
+import { PersonForm } from "@/app/people/[id]/person-form";
 import { RecordForm } from "@/app/register/[id]/record-form";
 import ReviewCyclePage from "@/app/reviews/[cycleId]/page";
 import { TEST_USER, asShown, makeVendor, press, prisma, resetDatabase } from "./helpers";
@@ -42,7 +44,10 @@ const account = (id: string) => prisma.accessRecord.findUniqueOrThrow({ where: {
 const history = (entityId: string) => prisma.auditEvent.findMany({ where: { entityId }, orderBy: { changedAt: "asc" } });
 
 const idIn = (url: string | null) => url!.split("/").pop()!;
-const openCase = async (personId: string) => idIn(await press(startLeaverCase, { personId, leaveDate: "", notes: "" }));
+/** The form that starts a leaver case, as the page has it now. */
+const startForm = async (id: string) =>
+  asShown(renderToStaticMarkup(await StartLeaverPage({ params: Promise.resolve({ id }) })));
+const openCase = async (personId: string) => idIn(await press(startLeaverCase, await startForm(personId)));
 const openCycle = async (name = "Q4", type = "QUARTERLY") =>
   idIn(await press(openReviewCycle, { name, type, dueAt: "2027-12-31" }));
 
@@ -237,6 +242,77 @@ describe("a page that was opened before somebody else answered", () => {
     for (const _press of [1, 2]) {
       expect(await press(recordReviewOutcome, { ...item, outcome: "REMOVE" })).toBe(`/reviews/${cycleId}`);
     }
+  });
+});
+
+describe("opening a leaver case", () => {
+  it("opens one, even if the button is pressed twice", async () => {
+    const { id } = await makePerson();
+    await makeAccount({ personId: id });
+    const shown = await startForm(id);
+    const [first, second] = await Promise.all([press(startLeaverCase, shown), press(startLeaverCase, shown)]);
+    expect(second).toBe(first);
+    expect(await prisma.leaverAction.count()).toBe(1);
+  });
+
+  it("marks them as Left even if they still have one from before", async () => {
+    const { id } = await makePerson();
+    const { id: accountId } = await makeAccount({ personId: id });
+    const shown = await startForm(id);
+    const before = await openCase(id);
+    const warning = "is not marked as having left";
+    expect(await casePage(before)).not.toContain(warning);
+    await prisma.person.update({ where: { id }, data: { employeeStatus: "UNKNOWN", leaveDate: null } });
+    // Their page only offers to carry on with the case, so it is the case that has to say so.
+    expect(await casePage(before)).toContain(warning);
+
+    expect(idIn(await press(startLeaverCase, shown))).toBe(before);
+    expect((await prisma.person.findUniqueOrThrow({ where: { id } })).employeeStatus).toBe("LEFT");
+    expect((await account(accountId)).flags).toContain("leaver_with_access");
+  });
+
+  const [WENT, TYPED] = ["2026-10-31", "2026-11-14"].map((day) => new Date(day));
+  it.each([
+    ["a staff list has them as Left with no date", { employeeStatus: "LEFT" }, "2026-11-14", TYPED],
+    ["they are marked as Left, on another day", { employeeStatus: "LEFT", leaveDate: WENT }, "2026-11-14", TYPED],
+    ["they are marked as Left, and the box was emptied", { employeeStatus: "LEFT", leaveDate: WENT }, "", WENT],
+    ["they are marked as Left with no date, and nobody gives one", { employeeStatus: "LEFT" }, "", null],
+    ["they are not marked as Left yet", { employeeStatus: "ACTIVE" }, "2026-11-14", TYPED],
+  ] as const)("keeps the leave date that was typed when %s", async (_name, details, leaveDate, expected) => {
+    const { id } = await prisma.person.create({ data: { fullName: "Dale Woods", ...details } });
+    await press(startLeaverCase, { ...(await startForm(id)), leaveDate });
+    expect(await prisma.person.findUniqueOrThrow({ where: { id } })).toMatchObject({ employeeStatus: "LEFT", leaveDate: expected });
+    const dates = (await history(id)).filter((event) => event.field === "leaveDate");
+    expect(dates.map((event) => event.newValue)).toEqual(expected === TYPED ? [TYPED.toISOString()] : []);
+  });
+
+  it("takes today as the day they went if nobody says, and as a day, so that saving their page changes nothing", async () => {
+    const { id } = await makePerson();
+    await openCase(id);
+    const person = await prisma.person.findUniqueOrThrow({ where: { id } });
+    expect(person.leaveDate).toEqual(new Date(new Date().toISOString().slice(0, 10)));
+    const before = await prisma.auditEvent.count();
+    await press(updatePerson, asShown(renderToStaticMarkup(<PersonForm person={person} editable />)));
+    expect(await prisma.auditEvent.count()).toBe(before);
+  });
+
+  it("does not open one for a record that has been merged into another since", async () => {
+    const [survivor, duplicate] = [await makePerson(), await makePerson("D Woods")];
+    await makeAccount({ personId: duplicate.id });
+    const shown = await startForm(duplicate.id);
+    await press(mergePeople, { survivorId: survivor.id, mergedId: duplicate.id });
+    const before = await prisma.auditEvent.count();
+
+    // The page of the duplicate leads on to the one it was merged into, and says that nothing was saved.
+    expect(await press(startLeaverCase, { ...shown, leaveDate: "2026-11-14" })).toBe(
+      `/people/${duplicate.id}?problem=changed`,
+    );
+    expect(await prisma.leaverCase.count()).toBe(0);
+    expect(await prisma.auditEvent.count()).toBe(before);
+    expect(await prisma.person.findUniqueOrThrow({ where: { id: duplicate.id } })).toMatchObject({ employeeStatus: "UNKNOWN", leaveDate: null });
+    await expect(StartLeaverPage({ params: Promise.resolve({ id: duplicate.id }) })).rejects.toMatchObject({
+      url: `/people/${survivor.id}/leaver`,
+    });
   });
 });
 

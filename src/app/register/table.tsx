@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
 import { bulkConfirmRecords, bulkRemoveRecords } from "@/app/actions/records";
 import { SORTABLE_COLUMNS, withParam, type SearchParams, type SortKey } from "@/lib/register-query";
+import { TickBox } from "@/components/tick-box";
 import { FlagList, StatefulValue, StatusBadge, formatDate } from "@/components/ui";
 import type { AccountStatus, FieldState } from "@prisma/client";
 
@@ -201,8 +202,7 @@ export function RegisterTable({
           <thead>
             <tr>
               <th className="w-8">
-                <input
-                  type="checkbox"
+                <TickBox
                   checked={allOnPageSelected}
                   onChange={toggleAll}
                   aria-label="Select all rows on this page"
@@ -230,8 +230,7 @@ export function RegisterTable({
             {records.map((record) => (
               <tr key={record.id} className={selected.has(record.id) ? "bg-amber-50/60" : undefined}>
                 <td>
-                  <input
-                    type="checkbox"
+                  <TickBox
                     name="id"
                     value={record.id}
                     checked={selected.has(record.id)}

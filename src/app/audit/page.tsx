@@ -6,6 +6,7 @@ import { HistoryTable } from "@/components/history-table";
 import { Pager } from "@/components/pager";
 import { auditQuery } from "@/lib/list-queries";
 import { one, toQueryString, type SearchParams } from "@/lib/register-query";
+import { pageWithin } from "@/lib/section-pages";
 
 export const dynamic = "force-dynamic";
 
@@ -19,19 +20,17 @@ export default async function AuditPage({ searchParams }: Props) {
   const entityType = one(params, "entityType") ?? "";
   const source = one(params, "changeSource") ?? "";
   const q = one(params, "q") ?? "";
-  const page = Math.max(1, Number.parseInt(one(params, "page") || "1", 10) || 1);
   const pageSize = 100;
 
   const { where, orderBy } = auditQuery(params);
-  const [events, total] = await Promise.all([
-    prisma.auditEvent.findMany({
-      where,
-      orderBy,
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-    prisma.auditEvent.count({ where }),
-  ]);
+  const total = await prisma.auditEvent.count({ where });
+  const page = pageWithin(one(params, "page"), total, pageSize);
+  const events = await prisma.auditEvent.findMany({
+    where,
+    orderBy,
+    skip: (page - 1) * pageSize,
+    take: pageSize,
+  });
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -49,7 +48,7 @@ export default async function AuditPage({ searchParams }: Props) {
 
       <div className="mb-4">
         <Alert tone="info">
-          Every create, update, removal, import commit and leaver action writes a row here. The
+          Every create, update, removal, import, staff list and leaver action writes a row here. The
           table is protected by a database trigger that rejects updates and deletes outright, so
           the trail holds even against direct database access.
         </Alert>
@@ -77,6 +76,7 @@ export default async function AuditPage({ searchParams }: Props) {
               <option value="ImportBatch">Import batch</option>
               <option value="LeaverCase">Leaver case</option>
               <option value="ReviewCycle">Review cycle</option>
+              <option value="StaffListCheck">Staff list check</option>
               <option value="AppUser">App user</option>
             </select>
           </div>
@@ -87,6 +87,7 @@ export default async function AuditPage({ searchParams }: Props) {
               <option value="MANUAL">Manual edit</option>
               <option value="IMPORT">Import</option>
               <option value="LEAVER_PROCESS">Leaver process</option>
+              <option value="STAFF_LIST">Staff list</option>
               <option value="REVIEW">Review</option>
               <option value="SYSTEM">System</option>
             </select>

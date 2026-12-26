@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth/guards";
 import { canWrite } from "@/lib/auth/policy";
 import { buildLeaverReport } from "@/lib/leaver";
 import { ANSWER_FIELDS, fingerprint, shownAnswer } from "@/lib/edits";
+import { hasLeft } from "@/lib/flags";
 import { SavedNotice } from "@/components/saved-notice";
 import { Alert, Card, PageHeader, Stat, StatusBadge, formatDateTime } from "@/components/ui";
 import { finishLeaverCase, saveLeaverAction } from "@/app/actions/leavers";
@@ -86,6 +87,18 @@ export default async function LeaverCasePage({
       />
 
       <SavedNotice searchParams={query} accounts={leaverCase.actions} />
+
+      {leaverCase.status === "OPEN" && !hasLeft(leaverCase.person) ? (
+        <div className="mb-4">
+          <Alert tone="error" title={`${leaverCase.person.fullName} is not marked as having left`}>
+            So none of their accounts are flagged. If they have left, set their status to Left on{" "}
+            <Link href={`/people/${leaverCase.personId}`} className="link">
+              their page
+            </Link>
+            . If they have not, answer &ldquo;Not applicable&rdquo; for each account and close the case.
+          </Alert>
+        </div>
+      ) : null}
 
       {leaverCase.status === "CLOSED" ? (
         <div className="mb-4">

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import type { AccountStatus, FieldState } from "@prisma/client";
-import { FLAG_DESCRIPTIONS, FLAG_LABELS, type FlagKey } from "@/lib/flags";
+import type { AccountStatus, EmployeeStatus, FieldState, Person } from "@prisma/client";
+import { employmentOf, FLAG_DESCRIPTIONS, FLAG_LABELS, type FlagKey } from "@/lib/flags";
 
 /** Shared presentation pieces. Kept deliberately small and plain. */
 
@@ -69,8 +69,21 @@ export function StatusBadge({ status }: { status: AccountStatus }) {
   return <span className={`badge ${STATUS_STYLES[status]}`}>{STATUS_LABELS[status]}</span>;
 }
 
+const EMPLOYMENT: Record<EmployeeStatus, { label: string; style: string }> = {
+  ACTIVE: { label: "Active", style: "bg-emerald-100 text-emerald-800" },
+  LEFT: { label: "Left", style: "bg-red-100 text-red-800" },
+  UNKNOWN: { label: "Status unknown", style: "bg-slate-200 text-slate-700" },
+};
+
+/** Whether somebody still works here, by the same rule as the flags. */
+export function EmploymentBadge({ person }: { person: Pick<Person, "employeeStatus" | "leaveDate"> }) {
+  const { label, style } = EMPLOYMENT[employmentOf(person)];
+  return <span className={`badge ${style}`}>{label}</span>;
+}
+
 const FLAG_STYLES: Partial<Record<FlagKey, string>> = {
   leaver_with_access: "bg-red-100 text-red-800",
+  not_on_staff_list: "bg-amber-100 text-amber-800",
   dormant: "bg-orange-100 text-orange-800",
   expired: "bg-red-100 text-red-800",
   expiring_soon: "bg-amber-100 text-amber-800",
@@ -232,6 +245,22 @@ export function Alert({
     <div className={`rounded-md border px-4 py-3 text-sm ${tones[tone]}`}>
       {title ? <p className="font-semibold">{title}</p> : null}
       <div className={title ? "mt-1" : ""}>{children}</div>
+    </div>
+  );
+}
+
+export function countRows(rows: number): string {
+  return `${rows} row${rows === 1 ? "" : "s"}`;
+}
+
+/**
+ * Why nothing was done. For pages that go back to the row somebody was working on, where
+ * a message at the top would be out of sight and the button would seem to do nothing.
+ */
+export function Refusal({ children }: { children: ReactNode }) {
+  return (
+    <div role="alert" className="sticky top-2 z-20 mb-3 rounded-md shadow-lg">
+      <Alert tone="error">{children}</Alert>
     </div>
   );
 }

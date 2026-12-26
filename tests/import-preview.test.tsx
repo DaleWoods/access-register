@@ -17,11 +17,14 @@ beforeEach(async () => {
   await resetDatabase();
 });
 
-/** The text of each panel, a line for each row, by the panel's id. */
-async function preview(batchId: string): Promise<Record<string, string[]>> {
-  const html = renderToStaticMarkup(
-    await ImportPreviewPage({ params: Promise.resolve({ batchId }), searchParams: Promise.resolve({}) }),
+const open = async (batchId: string, query: Record<string, string> = {}) =>
+  renderToStaticMarkup(
+    await ImportPreviewPage({ params: Promise.resolve({ batchId }), searchParams: Promise.resolve(query) }),
   );
+
+/** The text of each panel, a line for each row, by the panel's id. */
+async function preview(batchId: string, query?: Record<string, string>): Promise<Record<string, string[]>> {
+  const html = await open(batchId, query);
   const panels: Record<string, string[]> = {};
   for (const panel of html.split(/(?=<div id="[a-z-]+" class="mb-4)/).slice(1)) {
     const id = /id="([^"]+)"/.exec(panel)![1];
@@ -70,6 +73,38 @@ describe("the import preview", () => {
     expect(panels.new).toEqual([expect.stringMatching(/^5 new1 /)]);
     expect(panels.changed).toEqual([expect.stringMatching(/^4 changed1 Admin .*Role User → Admin/)]);
   });
+});
+
+it("shows the last page there is of a section when the one asked for has gone, and why something was refused", async () => {
+  const vendor = await makeVendor();
+  const held = Array.from({ length: 105 }, (_, i) => `held${i}`);
+  await prisma.accessRecord.createMany({
+    data: held.map((rawUsername) => ({ vendorId: vendor.id, matchKey: `u:${rawUsername}`, rawUsername })),
+  });
+  const staged = await stageImport({
+    vendorId: vendor.id,
+    instanceId: null,
+    sourceFilename: "export.csv",
+    text: [
+      "username,email,name,role,status,last_login",
+      ...held.slice(0, 3).map((name) => `${name},,,,Deleted,`),
+      ...Array.from({ length: 102 }, (_, i) => `new${i},,,User,Active,`),
+    ].join("\n"),
+    mapping: STANDARD_MAPPING,
+    choices: { status: { field: "accountStatus", statuses: { deleted: "REMOVED" } } },
+    userId: TEST_USER.id,
+  });
+  if (!staged.ok) throw new Error(staged.errors.join("; "));
+
+  // Three that the file says are gone and 102 that it leaves out are one section.
+  const panels = await preview(staged.batchId, { new: "9", gone: "9" });
+  expect([panels.new.length, panels.gone.length]).toEqual([2, 5]);
+  expect((await preview(staged.batchId, { gone: "1" })).gone).toHaveLength(100);
+
+  // Out of the box around the other notices, or it could not stay on the screen.
+  const refused = await open(staged.batchId, { problem: "stale" });
+  expect(refused).toMatch(/<div role="alert" class="sticky [^>]*>.*The register has changed since this preview was made/);
+  expect(await open(staged.batchId)).not.toContain('role="alert"');
 });
 
 describe("the list of imports", () => {

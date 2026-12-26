@@ -10,6 +10,12 @@ export function PersonForm({ person, editable }: { person: Person; editable: boo
       <form key={seen} action={updatePerson} className="card-body grid gap-4 md:grid-cols-2">
         <input type="hidden" name="id" value={person.id} />
         <input type="hidden" name="seen" value={seen} />
+        {/* The day somebody who is marked as Left went, so that saying they are back can clear it. */}
+        <input
+          type="hidden"
+          name="wentOn"
+          value={person.employeeStatus === "LEFT" ? formatDate(person.leaveDate) : ""}
+        />
 
         <div className="md:col-span-2">
           <label className="label">Full name</label>
@@ -98,6 +104,9 @@ export function PersonForm({ person, editable }: { person: Person; editable: boo
             className="input"
             disabled={!editable}
           />
+          <p className="mt-1 text-xs text-slate-500">
+            From the day after, they count as Left, whatever their status says.
+          </p>
         </div>
 
         <div className="md:col-span-2">
